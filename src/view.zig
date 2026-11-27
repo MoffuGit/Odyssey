@@ -79,9 +79,9 @@ pub const View = struct {
     }
 
     pub fn pushEvent(self: *View, evt: Event) void {
-        const arena = self.frameArena();
+        const frame_arena = self.frameArena();
 
-        const node = arena.create(EventNode) catch @panic("Chunk Overflow");
+        const node = frame_arena.create(EventNode) catch @panic("OOM");
 
         node.* = .{ .event = evt };
 
@@ -322,7 +322,7 @@ pub fn animate(key: u64, opts: Animation.Options) f32 {
         animation = @fieldParentPtr("cached", cached);
         local.active_animations.remove(animation);
     } else {
-        animation = chunks.create(Animation) catch @panic("Chunk Overflow");
+        animation = chunks.create(Animation) catch return opts.target;
         animation.* = .{
             .last_frame = local.frame,
             .first_frame = local.frame,
@@ -388,8 +388,8 @@ pub fn blk(options: Block.Options) *Block {
             block.reset();
             break :bkl block;
         } else {
-            const block = chunks.create(Block) catch @panic("Block Chunk Overflow");
-            block.* = .empty;
+            const block = chunks.create(Block) catch @panic("OOM");
+            block.* = .none;
             block.key = key;
 
             local.block_cache.insert(key, &block.cached);
@@ -398,8 +398,8 @@ pub fn blk(options: Block.Options) *Block {
     };
 
     const block = if (cached) |c| c else bkl: {
-        const block = frame_arena.create(Block) catch @panic("Block Chunk Overflow");
-        block.* = .empty;
+        const block = frame_arena.create(Block) catch @panic("OOM");
+        block.* = .none;
 
         break :bkl block;
     };
@@ -451,7 +451,7 @@ pub fn pushAttr(attr: Attribute) void {
         inline else => |value, flag| {
             assert(local.pop_flags & stackFlag(flag) == 0);
 
-            const node = arena.create(Node(flag)) catch @panic("Frame chunks overflow");
+            const node = arena.create(Node(flag)) catch @panic("OOM");
             node.* = .{ .value = value };
             local.stacks.prepend(flag, node);
         },
@@ -780,7 +780,7 @@ pub const Block = struct {
         }
     };
 
-    pub const empty: Block = .{
+    pub const none: Block = .{
         .text_dim = .{},
         .scale = 1.0,
         .text_padding = 0.0,
