@@ -522,6 +522,13 @@ pub fn scale(value: f32) void {
     nextAttr(.{ .scale = value });
 }
 
+pub fn shift(value: f32, axis: Axis) void {
+    switch (axis) {
+        .x => nextAttr(.{ .shift_x = value }),
+        .y => nextAttr(.{ .shift_y = value }),
+    }
+}
+
 pub fn size(sizing: Sizing) void {
     width(sizing);
     height(sizing);
@@ -628,6 +635,8 @@ pub const Attribute = union(enum) {
     text_align: TextAlign,
     text_padding: f32,
     scale: f32,
+    shift_x: f32,
+    shift_y: f32,
 };
 
 const Stacks = TaggedLinkedList(Attribute);
@@ -747,6 +756,7 @@ pub const Block = struct {
     string: ?[]const u8,
     run: ?font.Run,
     text_dim: font.Dimension,
+    shift: [2]f32,
 
     size: [2]f32,
     position: [2]f32,
@@ -781,6 +791,7 @@ pub const Block = struct {
     };
 
     pub const none: Block = .{
+        .shift = @splat(0.0),
         .text_dim = .{},
         .scale = 1.0,
         .text_padding = 0.0,
@@ -831,6 +842,8 @@ pub const Block = struct {
         if (view.stacks.get(.text_padding).head) |node| self.text_padding = node.value;
         if (view.stacks.get(.width_shrink).head) |node| self.shrink[0] = clamp(node.value, 0.0, 1.0);
         if (view.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
+        if (view.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
+        if (view.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
 
         const stack_flags: FlagBits = if (view.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
         self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);
@@ -1044,11 +1057,12 @@ pub const Block = struct {
 
             current.bounds[axis] = bounds;
 
+            const _shift = current.shift[axis];
             const center = (current.rect[0][axis] + current.rect[1][axis]) * 0.5;
             const half_size = (current.rect[1][axis] - current.rect[0][axis]) * 0.5 * current.scale;
 
-            current.rect[0][axis] = @floor(center - half_size);
-            current.rect[1][axis] = @floor(center + half_size);
+            current.rect[0][axis] = @floor(center - half_size + _shift);
+            current.rect[1][axis] = @floor(center + half_size + _shift);
         }
     }
 };
