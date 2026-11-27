@@ -5,8 +5,8 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const testing = std.testing;
 
+const cfg = @import("config.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
-const config = @import("config.zig");
 const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const SinglyLinkedList = datastruct.SinglyLinkedList;
@@ -71,6 +71,8 @@ pub fn deinit() void {
 }
 
 pub fn run() !void {
+    _ = try cfg.insert(cfg.root(), "workspace");
+
     try app.display.run();
 }
 
@@ -91,9 +93,7 @@ pub fn display() !void {
 
         switch (evt.data) {
             .window_update => |update| {
-                if (update.type == .window_close) {
-                    window_state.closed = true;
-                }
+                if (update.type == .window_close) try pushCmd(.{ .close_window = window_state.cfg_id });
             },
             .mouse_button => |data| window_state.view.pushEvent(.{ .mouse_button = data }),
             else => {},
@@ -106,18 +106,37 @@ pub fn display() !void {
 
         switch (cmd) {
             .open_window => {
+                const cfg_workspace = cfg.find("workspace") orelse unreachable;
+
+                const cfg_window = try cfg.insert(cfg_workspace, "window");
+
                 const chunks = app.chunks.allocator();
                 const window_state = try chunks.create(WindowState);
-                try window_state.init(.{
-                    .name = "Odyssey",
-                    .x = 0,
-                    .y = 0,
-                    .width = 800,
-                    .height = 600,
-                    .flags = win.WindowCenter | win.WindowFocus,
-                });
+                try window_state.init(
+                    .{
+                        .name = "Odyssey",
+                        .x = 0,
+                        .y = 0,
+                        .width = 800,
+                        .height = 600,
+                        .flags = win.WindowCenter | win.WindowFocus,
+                    },
+                    cfg_window.id,
+                );
 
                 app.window_states.append(window_state);
+            },
+            .close_window => |cfg_id| {
+                var win_iter = app.window_states.iterator();
+
+                while (win_iter.next()) |window_state| {
+                    if (window_state.cfg_id == cfg_id) {
+                        const cfg_window = cfg.get(cfg_id) orelse unreachable;
+                        cfg.remove(cfg_window);
+                        window_state.closed = true;
+                        break;
+                    }
+                }
             },
         }
     }
@@ -324,9 +343,11 @@ pub const WindowState = struct {
     resize: bool,
     last_frame: u64,
     closed: bool,
+    cfg_id: u64,
 
-    pub fn init(self: *WindowState, opts: win.Options) !void {
+    pub fn init(self: *WindowState, opts: win.Options, cfg_id: u64) !void {
         self.* = .{
+            .cfg_id = cfg_id,
             .closed = false,
             .last_frame = 0,
             .view = undefined,
@@ -360,4 +381,5 @@ const CommandNode = struct {
 
 const Command = union(enum) {
     open_window,
+    close_window: u64,
 };

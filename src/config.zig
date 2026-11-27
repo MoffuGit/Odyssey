@@ -5,6 +5,7 @@ const testing = std.testing;
 const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
+const HashTable = datastruct.HashTable;
 
 const DELIMITER: u8 = '.';
 
@@ -12,12 +13,19 @@ var config: Configuration = undefined;
 
 pub const Configuration = struct {
     chunks: ChunkAllocator,
+    cache: HashTable(u64, Cached, Property.Context),
     root: *Property,
     generation: u64,
 };
 
+const Cached = struct {
+    next: ?*Cached = null,
+    prev: ?*Cached = null,
+};
+
 pub fn init(gpa: Allocator) !void {
     config = .{
+        .cache = undefined,
         .generation = 0,
         .chunks = .init(gpa),
         .root = undefined,
@@ -25,11 +33,19 @@ pub fn init(gpa: Allocator) !void {
 
     errdefer config.chunks.deinit();
 
+    try config.cache.init(1024, .{}, gpa);
+    errdefer config.cache.deinit(gpa);
+
     config.root = try create("root");
 }
 
-pub fn deinit() void {
+pub fn deinit(gpa: Allocator) void {
+    config.cache.deinit(gpa);
     config.chunks.deinit();
+}
+
+pub fn root() *Property {
+    return config.root;
 }
 
 pub fn create(str: []const u8) !*Property {
@@ -42,18 +58,23 @@ pub fn create(str: []const u8) !*Property {
     };
 
     config.generation += 1;
+    config.cache.insert(property.id, &property.cached);
 
     return property;
 }
 
-pub fn insert(parent: ?*Property, str: []const u8) !*Property {
+pub fn insert(parent: *Property, str: []const u8) !*Property {
     const property = try create(str);
 
-    const p = parent orelse config.root;
-    p.childrens.append(property);
-    property.parent = p;
+    parent.childrens.append(property);
+    property.parent = parent;
 
     return property;
+}
+
+pub fn get(id: u64) ?*Property {
+    const cached: *Property = @fieldParentPtr("cached", config.cache.get(id) orelse return null);
+    return cached;
 }
 
 pub fn prune(property: *Property) void {
@@ -80,10 +101,11 @@ pub fn remove(property: *Property) void {
 
     var iter = property.childrens.iterator();
     while (iter.next()) |p| {
-        config.remove(p);
+        remove(p);
     }
 
-    chunks.destroy(property.str);
+    _ = config.cache.remove(property.id) orelse unreachable;
+    chunks.free(property.str);
     chunks.destroy(property);
 }
 
@@ -135,6 +157,7 @@ pub const Property = struct {
     next: ?*Property = null,
     prev: ?*Property = null,
     parent: ?*Property = null,
+    cached: Cached = .{},
     childrens: DoublyLinkedList(Property) = .empty,
 
     str: []u8,
@@ -160,25 +183,35 @@ pub const Property = struct {
             else => null,
         };
     }
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
+            const property: *Property = @fieldParentPtr("cached", cached);
+            return k == property.id;
+        }
+    };
 };
 
 test "Config tree" {
     const gpa = testing.allocator;
 
     try init(gpa);
-    defer deinit();
+    defer deinit(gpa);
 
-    const first = try insert(null, "first");
+    const first = try insert(config.root, "first");
     _ = try insert(first, "100");
 
-    const second = try insert(null, "second");
+    const second = try insert(config.root, "second");
     const third = try insert(second, "third");
 
     try testing.expectEqual(2, config.root.childrens.len());
 
     try testing.expectEqual(first, config.root.get("first"));
     try testing.expectEqual(second, config.root.get("second"));
-    try testing.expectEqual(third, find("second|third"));
+    try testing.expectEqual(third, find("second.third"));
 
     try testing.expectEqual(100, first.first().?.into(u8));
 }

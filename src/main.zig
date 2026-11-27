@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) !void {
     defer win.deinit();
 
     try config.init(gpa);
-    defer config.deinit();
+    defer config.deinit(gpa);
 
     try app.init(gpa, io);
     defer app.deinit();
