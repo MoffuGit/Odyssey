@@ -170,7 +170,7 @@ pub fn render() !void {
 
         {
             view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
-            defer view.finish();
+            defer view.end();
 
             view.background(.{ 1.0, 0.0, 0.0, 1.0 });
             view.height(.grow);

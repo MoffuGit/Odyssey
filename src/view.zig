@@ -135,7 +135,7 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
     }
 }
 
-pub fn finish() void {
+pub fn end() void {
     const chunks = local.chunks.allocator();
     const root = local.root orelse unreachable;
 
