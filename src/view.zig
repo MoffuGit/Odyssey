@@ -1,4 +1,5 @@
-// The immediate-mode GUI implementation is based on concepts from Digital Grove (https://www.dgtlgrove.com/).
+// The immediate-mode GUI implementation is based on concepts
+// from Digital Grove (https://www.dgtlgrove.com/).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -8,6 +9,7 @@ const heap = std.heap;
 const meta = std.meta;
 const testing = std.testing;
 const Wyhash = std.hash.Wyhash;
+const math = std.math;
 
 const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
@@ -31,7 +33,7 @@ pub const View = struct {
     root: ?*Block,
 
     frame: u64,
-    frame_t: f32,
+    dt: f32,
     frame_arenas: [2]heap.ArenaAllocator,
 
     stacks: Stacks,
@@ -41,11 +43,11 @@ pub const View = struct {
     events: DoublyLinkedList(EventNode),
     block_cache: HashTable(u64, Cached, Block.Context),
     animation_cache: HashTable(u64, Cached, Animation.Context),
-    active_animations: DoublyLinkedList(Animation),
+    animations: DoublyLinkedList(Animation),
 
     pub fn init(self: *View, gpa: Allocator) !void {
         self.* = .{
-            .frame_t = 0,
+            .dt = 0,
             .active = null,
             .hot = null,
             .events = .empty,
@@ -60,7 +62,7 @@ pub const View = struct {
             .stacks = .empty,
             .pop_flags = 0,
             .chunks = .init(gpa),
-            .active_animations = .empty,
+            .animations = .empty,
         };
 
         const arena = self.arena.allocator();
@@ -101,7 +103,7 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
     const monitor = window.monitor();
     const window_size = window.size() catch .{ 0.0, 0.0 };
 
-    local.frame_t = 1.0 / monitor.refreshRate();
+    local.dt = 1.0 / monitor.refreshRate();
     local.root = null;
     local.stacks = .empty;
     local.pop_flags = 0;
@@ -125,12 +127,12 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
     pushAttr(.{ .font_family = fnt });
     pushAttr(.{ .font_size = 32.0 });
 
-    var iter = local.active_animations.iterator();
+    var iter = local.animations.iterator();
     while (iter.next()) |animation| {
         if (animation.last_frame + 2 >= local.frame) break;
 
         _ = local.animation_cache.remove(animation.key);
-        local.active_animations.remove(animation);
+        local.animations.remove(animation);
         chunks.destroy(animation);
     }
 }
@@ -161,11 +163,25 @@ pub fn end() void {
         while (iter.next()) |cached| {
             const animation: *Animation = @fieldParentPtr("cached", cached);
 
-            switch (animation.kind) {
-                .exponential => |expo| {
-                    animation.current += (animation.target - animation.current) * expo.rate;
+            switch (animation.motion) {
+                .spring => |*spring| {
+                    if (spring.velocity == 0.0 and animation.current == animation.target) continue;
+
+                    var dt = local.dt;
+                    const steps = @ceil(local.dt / spring.critical);
+                    assert(steps <= 3);
+                    dt /= steps;
+
+                    for (0..@intFromFloat(steps)) |_| {
+                        const distance = animation.current - animation.target;
+
+                        const acceleration =
+                            (-spring.stiffness * distance - spring.damping * spring.velocity) / spring.mass;
+
+                        spring.velocity += acceleration * dt;
+                        animation.current += spring.velocity * dt;
+                    }
                 },
-                else => unreachable,
             }
         }
     }
@@ -176,12 +192,6 @@ pub fn end() void {
     const frame_index = local.frame % local.frame_arenas.len;
 
     _ = local.frame_arenas[frame_index].reset(.retain_capacity);
-}
-
-pub fn sample(key: u64) ?f32 {
-    const cached = local.animation_cache.get(key) orelse return null;
-    const animation: *Animation = @fieldParentPtr("cached", cached);
-    return animation.current;
 }
 
 pub fn getSeed() u64 {
@@ -311,53 +321,6 @@ pub fn signal(block: *Block) Signal {
     }
 
     return sign;
-}
-
-pub fn animate(key: u64, opts: Animation.Options) f32 {
-    const chunks = local.chunks.allocator();
-
-    var animation: *Animation = undefined;
-
-    if (local.animation_cache.get(key)) |cached| {
-        animation = @fieldParentPtr("cached", cached);
-        local.active_animations.remove(animation);
-    } else {
-        animation = chunks.create(Animation) catch return opts.target;
-        animation.* = .{
-            .last_frame = local.frame,
-            .first_frame = local.frame,
-            .current = opts.initial,
-            .initial = opts.initial,
-            .target = opts.target,
-            .kind = opts.kind,
-            .key = key,
-        };
-        local.animation_cache.insert(key, &animation.cached);
-    }
-
-    animation.last_frame = local.frame;
-    animation.initial = opts.initial;
-    animation.target = opts.target;
-    animation.kind = opts.kind;
-
-    local.active_animations.append(animation);
-
-    if (opts.reset) {
-        animation.current = opts.initial;
-    }
-
-    switch (opts.kind) {
-        .exponential => |expo| {
-            assert(expo.epsilon != 0);
-
-            if (expo.rate == 1.0 or @abs(animation.current - opts.target) < @abs(expo.epsilon)) {
-                animation.current = opts.target;
-            }
-        },
-        else => unreachable,
-    }
-
-    return animation.current;
 }
 
 pub fn fmt(comptime format: []const u8, args: anytype) ![]u8 {
@@ -599,6 +562,63 @@ pub fn button(str: []const u8) Signal {
     return signal(block);
 }
 
+pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options(tag)) f32 {
+    const chunks = local.chunks.allocator();
+    const motion = @unionInit(Motion, @tagName(tag), .init(opts.motion));
+
+    var animation: *Animation = undefined;
+
+    if (local.animation_cache.get(key)) |cached| {
+        animation = @fieldParentPtr("cached", cached);
+        local.animations.remove(animation);
+    } else {
+        animation = chunks.create(Animation) catch @panic("OOM");
+
+        animation.* = .{
+            .last_frame = local.frame,
+            .current = opts.initial,
+            .initial = opts.initial,
+            .target = opts.target,
+            .epsilon = opts.epsilon,
+            .motion = motion,
+            .key = key,
+        };
+
+        local.animation_cache.insert(key, &animation.cached);
+    }
+
+    animation.last_frame = local.frame;
+    animation.initial = opts.initial;
+    animation.target = opts.target;
+
+    local.animations.append(animation);
+
+    if (opts.reset) {
+        animation.current = opts.initial;
+        animation.motion = motion;
+    }
+
+    assert(meta.activeTag(animation.motion) == tag);
+
+    switch (animation.motion) {
+        .spring => |*spring| {
+            const velocity = spring.velocity;
+
+            spring.* = motion.spring;
+            spring.velocity = velocity;
+
+            if (@abs(animation.current - animation.target) <= @abs(animation.epsilon) and
+                @abs(spring.velocity) <= @abs(spring.epsilon))
+            {
+                animation.current = animation.target;
+                spring.velocity = 0;
+            }
+        },
+    }
+
+    return animation.current;
+}
+
 const EventNode = struct {
     next: ?*EventNode = null,
     prev: ?*EventNode = null,
@@ -651,20 +671,27 @@ const Animation = struct {
     next: ?*Animation = null,
     prev: ?*Animation = null,
     cached: Cached = .{},
+
     initial: f32,
     target: f32,
-    kind: AnimationKind,
     current: f32,
-    first_frame: u64,
+
+    epsilon: f32,
+
+    motion: Motion,
+
     last_frame: u64,
     key: u64,
 
-    pub const Options = struct {
-        initial: f32,
-        target: f32,
-        kind: AnimationKind,
-        reset: bool = false,
-    };
+    pub fn Options(comptime kind: meta.Tag(Motion)) type {
+        return struct {
+            initial: f32,
+            target: f32,
+            epsilon: f32 = 0.005,
+            reset: bool = false,
+            motion: @FieldType(Motion, @tagName(kind)).Options,
+        };
+    }
 
     pub const Context = struct {
         pub fn hash(_: @This(), k: u64) u64 {
@@ -677,15 +704,46 @@ const Animation = struct {
     };
 };
 
-pub const AnimationKind = union(enum) {
-    exponential: struct {
-        rate: f32,
-        epsilon: f32 = 0.005,
-    },
-    easing: struct {
+const Motion = union(enum) {
+    spring: Spring,
+};
+
+const Spring = struct {
+    damping: f32,
+    stiffness: f32,
+    mass: f32,
+    velocity: f32,
+    epsilon: f32,
+    critical: f32,
+
+    pub const Options = struct {
         duration: f32,
-        cubic_bezier: [4]f32,
-    },
+        bounce: f32 = 0.0,
+        mass: f32 = 1.0,
+        epsilon: f32 = 0.01,
+    };
+
+    pub fn init(opts: Options) Spring {
+        const bounce = std.math.clamp(opts.bounce, -1.0, 1.0);
+        const duration = @max(opts.duration, 0.001);
+
+        const stiffness = opts.mass * math.pow(f32, 2.0 * math.pi / duration, 2.0);
+
+        const damping = 4.0 * math.pi * opts.mass * (1.0 - bounce) / duration;
+        const omega = @sqrt(stiffness / opts.mass);
+        const zeta = damping / (2.0 * @sqrt(stiffness * opts.mass));
+
+        const critical = 2.0 / (omega * (@sqrt(1.0 + math.pow(f32, zeta, 2)) + zeta));
+
+        return .{
+            .damping = damping,
+            .stiffness = stiffness,
+            .mass = opts.mass,
+            .velocity = 0.0,
+            .epsilon = opts.epsilon,
+            .critical = critical,
+        };
+    }
 };
 
 const Cached = struct {
