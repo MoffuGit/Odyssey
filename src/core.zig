@@ -5,7 +5,6 @@ const Io = std.Io;
 const testing = std.testing;
 
 const async = @import("async.zig");
-const global = @import("global.zig");
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
@@ -16,6 +15,7 @@ const Key = slotmap.Key;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
+const global = @import("global.zig");
 const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
 
@@ -24,8 +24,8 @@ const log = std.log.scoped(.core);
 pub var core: Core = undefined;
 
 pub const Core = struct {
-    gpa: Allocator,
     chunks: ChunkAllocator,
+    thread_safe_chunks: ChunkAllocator,
     arena: heap.ArenaAllocator,
 
     io: Io,
@@ -51,7 +51,7 @@ pub const Core = struct {
 
 pub fn init(gpa: Allocator, io: Io) !void {
     core = .{
-        .gpa = gpa,
+        .thread_safe_chunks = .initThreadSafe(gpa, io),
         .chunks = .init(gpa),
         .arena = .init(gpa),
         .worktree_cache = undefined,
@@ -112,7 +112,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
 
-    var future = try core.io.concurrent(run, .{ &started, &result });
+    var future = try core.io.concurrent(run, .{ gpa, &started, &result });
     started.waitUncancelable(core.io);
 
     result catch |err| {
@@ -135,10 +135,6 @@ pub fn deinit() void {
     core.wakeup.deinit();
     core.loop.deinit();
 
-    var messages: [128]Message = undefined;
-    const messages_len = core.messages.pop(&messages);
-    for (messages[0..messages_len]) |msg| msg.free();
-
     var events: [128]Event = undefined;
     const events_len = core.events.pop(&events);
     for (events[0..events_len]) |*evt| switch (evt.*) {
@@ -154,10 +150,11 @@ pub fn deinit() void {
     core.frame_arena.deinit();
     core.arena.deinit();
     core.chunks.deinit();
+    core.thread_safe_chunks.deinit();
 }
 
-fn run(started: *Io.Event, result: *anyerror!void) void {
-    scanner.init(core.gpa, core.io) catch |err| {
+fn run(gpa: Allocator, started: *Io.Event, result: *anyerror!void) void {
+    scanner.init(gpa, core.io) catch |err| {
         result.* = err;
         started.set(core.io);
         return;
@@ -174,18 +171,22 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
     res catch unreachable;
 
     var buffer: [128]Message = undefined;
+    const chunks = core.thread_safe_chunks.threadSafeAllocator();
 
     const read = core.messages.pop(&buffer);
 
     for (buffer[0..read]) |msg| {
-        defer msg.free();
-
         switch (msg) {
             .echo => |id| core.events.push(.{ .echo = id }),
             .open_worktree => |data| scanner.open(data.key, data.abs_path) catch |err| {
                 log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
             },
             .close_worktree => |key| scanner.close(key),
+        }
+
+        switch (msg) {
+            .echo, .close_worktree => {},
+            .open_worktree => |data| chunks.free(data.abs_path),
         }
     }
 
@@ -262,13 +263,31 @@ pub fn worktree(key: Key) ?*const WorktreeCache {
 }
 
 pub fn pushMsg(msg: Message) !void {
-    core.messages.push(try msg.clone());
+    const chunks = core.thread_safe_chunks.threadSafeAllocator();
+
+    const dupe: Message = switch (msg) {
+        .echo, .close_worktree => msg,
+        .open_worktree => |data| .{
+            .open_worktree = .{
+                .abs_path = try chunks.dupe(u8, data.abs_path),
+                .key = data.key,
+            },
+        },
+    };
+
+    core.messages.push(dupe);
 }
 
 pub fn pushCmd(params: Params) !void {
     const arena = core.frame_arena.allocator();
     const cmd = try arena.create(Command);
-    cmd.* = .{ .params = try params.clone() };
+
+    const dupe: Params = switch (params) {
+        .close_worktree => params,
+        .open_worktree => |path| .{ .open_worktree = try arena.dupe(u8, path) },
+    };
+
+    cmd.* = .{ .params = dupe };
     core.commands.append(cmd);
 }
 
@@ -324,25 +343,6 @@ pub const Message = union(enum) {
         abs_path: []const u8,
     },
     close_worktree: Key,
-
-    fn clone(self: *const Message) !Message {
-        return switch (self.*) {
-            .echo, .close_worktree => self.*,
-            .open_worktree => |data| .{
-                .open_worktree = .{
-                    .abs_path = try core.gpa.dupe(u8, data.abs_path),
-                    .key = data.key,
-                },
-            },
-        };
-    }
-
-    fn free(self: *const Message) void {
-        switch (self.*) {
-            .echo, .close_worktree => {},
-            .open_worktree => |data| core.gpa.free(data.abs_path),
-        }
-    }
 };
 
 pub const Event = union(enum) {
@@ -358,15 +358,6 @@ pub const Event = union(enum) {
 pub const Params = union(enum) {
     open_worktree: []const u8,
     close_worktree: Key,
-
-    fn clone(self: *const Params) !Params {
-        const arena = core.frame_arena.allocator();
-
-        return switch (self.*) {
-            .close_worktree => self.*,
-            .open_worktree => |path| .{ .open_worktree = try arena.dupe(u8, path) },
-        };
-    }
 };
 
 pub const Command = struct {

@@ -18,7 +18,7 @@ const builtin = @import("builtin");
 const datastruct = @import("datastruct.zig");
 const heap = datastruct.heap;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
-const IntrusiveMpsc = datastruct.IntrusiveMpsc;
+const Mpsc = datastruct.Mpsc;
 const scheduler = @import("scheduler.zig");
 const Task = scheduler.Task;
 
@@ -28,7 +28,7 @@ pub const Loop = struct {
     kq: posix.fd_t,
     wakeup: Wakeup,
     time: Time,
-    tasks: IntrusiveMpsc(Completion),
+    tasks: Mpsc(Completion),
     canceling: SinglyLinkedList(Completion),
     submissions: SinglyLinkedList(Completion),
     completions: SinglyLinkedList(Completion),
