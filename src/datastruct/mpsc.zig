@@ -1,7 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-pub fn IntrusiveMpsc(comptime T: type) type {
+pub fn Mpsc(comptime T: type) type {
     return struct {
         const Self = @This();
 
@@ -68,13 +68,13 @@ pub fn IntrusiveMpsc(comptime T: type) type {
     };
 }
 
-test "Intrusive Mpsc" {
+test "Mpsc" {
     // Types
     const Elem = struct {
         const Self = @This();
         next: ?*Self = null,
     };
-    const Queue = IntrusiveMpsc(Elem);
+    const Queue = Mpsc(Elem);
     var q: Queue = undefined;
     q.init();
 
