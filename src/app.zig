@@ -108,23 +108,7 @@ pub fn display() !void {
             .open_window => {
                 const cfg_workspace = cfg.find("workspace") orelse unreachable;
 
-                const cfg_window = try cfg.insert(cfg_workspace, "window");
-
-                const chunks = app.chunks.allocator();
-                const window_state = try chunks.create(WindowState);
-                try window_state.init(
-                    .{
-                        .name = "Odyssey",
-                        .x = 0,
-                        .y = 0,
-                        .width = 800,
-                        .height = 600,
-                        .flags = win.WindowCenter | win.WindowFocus,
-                    },
-                    cfg_window.id,
-                );
-
-                app.window_states.append(window_state);
+                _ = try cfg.insert(cfg_workspace, "window");
             },
             .close_window => |cfg_id| {
                 var win_iter = app.window_states.iterator();
@@ -133,7 +117,6 @@ pub fn display() !void {
                     if (window_state.cfg_id == cfg_id) {
                         const cfg_window = cfg.get(cfg_id) orelse unreachable;
                         cfg.remove(cfg_window);
-                        window_state.closed = true;
                         break;
                     }
                 }
@@ -159,14 +142,44 @@ fn windowResize(event: win.Event) void {
     };
 }
 
+pub fn windowStateFromCfg(cfg_id: u64) !*WindowState {
+    var iter = app.window_states.iterator();
+
+    while (iter.next()) |state| {
+        if (state.cfg_id == cfg_id) return state;
+    }
+
+    const chunks = app.chunks.allocator();
+
+    const state = try chunks.create(WindowState);
+    try state.init(.{
+        .name = "Odyssey",
+        .x = 0,
+        .y = 0,
+        .width = 800,
+        .height = 600,
+        .flags = win.WindowCenter | win.WindowFocus,
+    }, cfg_id);
+
+    app.window_states.append(state);
+
+    return state;
+}
+
 pub fn render() !void {
     const chunks = app.chunks.allocator();
+    const arena = app.frame_arena.allocator();
 
     try core.flush();
 
-    var win_iter = app.window_states.iterator();
-    while (win_iter.next()) |window_state| {
-        if (window_state.closed) continue;
+    const cfg_workspace = cfg.find("workspace") orelse unreachable;
+    const cfg_windows = try cfg.list(cfg_workspace, "window", arena);
+
+    var cfg_iter = cfg_windows.iterator();
+
+    while (cfg_iter.next()) |property_node| {
+        const cfg_window = property_node.property;
+        const window_state = windowStateFromCfg(cfg_window.id) catch continue;
 
         {
             view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
@@ -310,7 +323,7 @@ pub fn render() !void {
         window_state.last_frame = app.frame;
     }
 
-    win_iter = app.window_states.iterator();
+    var win_iter = app.window_states.iterator();
     while (win_iter.next()) |window_state| {
         if (window_state.last_frame != app.frame) {
             app.window_states.remove(window_state);
@@ -342,13 +355,11 @@ pub const WindowState = struct {
     view: view.View,
     resize: bool,
     last_frame: u64,
-    closed: bool,
     cfg_id: u64,
 
     pub fn init(self: *WindowState, opts: win.Options, cfg_id: u64) !void {
         self.* = .{
             .cfg_id = cfg_id,
-            .closed = false,
             .last_frame = 0,
             .view = undefined,
             .win = undefined,

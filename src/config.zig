@@ -1,10 +1,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const mem = std.mem;
 
 const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
+const SinglyLinkedList = datastruct.SinglyLinkedList;
 const HashTable = datastruct.HashTable;
 
 const DELIMITER: u8 = '.';
@@ -77,6 +79,21 @@ pub fn get(id: u64) ?*Property {
     return cached;
 }
 
+pub fn list(parent: *Property, key: []const u8, arena: Allocator) !SinglyLinkedList(PropertyNode) {
+    var childs: SinglyLinkedList(PropertyNode) = .empty;
+
+    var iter = parent.childrens.iterator();
+    while (iter.next()) |child| {
+        const node = try arena.create(PropertyNode);
+        node.* = .{ .property = child };
+        if (mem.eql(u8, child.str, key)) {
+            childs.append(node);
+        }
+    }
+
+    return childs;
+}
+
 pub fn prune(property: *Property) void {
     var iter = property.childrens.iterator();
     while (iter.next()) |p| {
@@ -141,7 +158,7 @@ pub fn find(comptime str: []const u8) ?*Property {
 
         var iter = current.childrens.iterator();
         while (iter.next()) |child| {
-            if (std.mem.eql(u8, child.str, key)) {
+            if (mem.eql(u8, child.str, key)) {
                 found = child;
                 break;
             }
@@ -152,6 +169,11 @@ pub fn find(comptime str: []const u8) ?*Property {
 
     return current;
 }
+
+pub const PropertyNode = struct {
+    property: *Property,
+    next: ?*PropertyNode = null,
+};
 
 pub const Property = struct {
     next: ?*Property = null,
