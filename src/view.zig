@@ -143,7 +143,152 @@ pub fn end() void {
     const root = local.root orelse unreachable;
 
     inline for (0..2) |axis| {
-        root.layout(axis);
+        var block: ?*Block = root;
+
+        while (block) |current| : (block = current.nextPre()) {
+            switch (current.sizing[axis]) {
+                .fixed => |fixed| current.size[axis] = fixed,
+                .text => |base| {
+                    current.size[axis] = base + current.text_dim.size[axis] + current.text_padding * 2;
+                },
+                else => {},
+            }
+        }
+
+        block = root;
+
+        while (block) |current| : (block = current.nextPre()) {
+            switch (current.sizing[axis]) {
+                .percent => |percent| {
+                    current.size[axis] = size: {
+                        var node = current.parent;
+
+                        while (node) |curr| : (node = curr.parent) {
+                            switch (curr.sizing[axis]) {
+                                .fixed, .percent => break :size curr.size[axis],
+                                else => {},
+                            }
+                        }
+
+                        break :size 0.0;
+                    } * percent;
+                },
+                else => {},
+            }
+        }
+
+        block = root.firstPost();
+
+        while (block) |current| : (block = current.nextPost()) {
+            switch (current.sizing[axis]) {
+                .fit => {
+                    var total: f32 = 0.0;
+                    var children = current.children.first;
+                    while (children) |child| : (children = child.next) {
+                        if (@backingInt(current.axis) == axis) {
+                            total += child.size[axis];
+                        } else {
+                            total = @max(total, child.size[axis]);
+                        }
+                    }
+
+                    current.size[axis] = total;
+                },
+                else => {},
+            }
+        }
+
+        block = root;
+
+        while (block) |current| : (block = current.nextPre()) {
+            const allowed = current.size[axis];
+            const overflow_mask = @as(u2, 1) << axis;
+
+            if (@backingInt(current.axis) != axis and
+                current.flags.overflow & overflow_mask == 0)
+            {
+                var children = current.children.first;
+                while (children) |child| : (children = child.next) {
+                    const child_size = child.size[axis];
+
+                    const overflow = child_size - allowed;
+                    const fix = clamp(overflow, 0, child_size);
+                    if (fix > 0) child.size[axis] -= fix;
+                }
+            }
+
+            if (@backingInt(current.axis) == axis and
+                current.flags.overflow & overflow_mask == 0)
+            {
+                var used: f32 = 0.0;
+                var available: f32 = 0.0;
+
+                var children = current.children.first;
+                while (children) |child| : (children = child.next) {
+                    used += child.size[axis];
+                    available += child.size[axis] * child.shrink[axis];
+                }
+
+                const overflow = used - allowed;
+
+                if (overflow > 0 and available > 0) {
+                    children = current.children.first;
+
+                    while (children) |child| : (children = child.next) {
+                        child.size[axis] -= child.size[axis] *
+                            child.shrink[axis] *
+                            clamp(overflow / available, 0, 1);
+                    }
+                }
+            }
+
+            if (current.flags.overflow & overflow_mask != 0) {
+                var children = current.children.first;
+                while (children) |child| : (children = child.next) {
+                    switch (child.sizing[axis]) {
+                        .percent => |percent| {
+                            child.size[axis] = current.size[axis] * percent;
+                        },
+                        else => {},
+                    }
+                }
+            }
+        }
+
+        block = root;
+
+        while (block) |current| : (block = current.nextPre()) {
+            var position: f32 = 0.0;
+            var bounds: f32 = 0.0;
+
+            var children = current.children.first;
+            while (children) |child| : (children = child.next) {
+                child.position[axis] = position;
+
+                if (@backingInt(current.axis) == axis) {
+                    position += child.size[axis];
+                    bounds += child.size[axis];
+                } else {
+                    bounds = @max(bounds, child.size[axis]);
+                }
+
+                child.rect[0][axis] = current.rect[0][axis] + child.position[axis];
+                child.rect[1][axis] = child.rect[0][axis] + child.size[axis];
+
+                inline for (0..2) |p| {
+                    child.rect[p][axis] = @floor(child.rect[p][axis]);
+                }
+            }
+
+            current.bounds[axis] = bounds;
+
+            const _shift = current.shift[axis];
+            const center = (current.rect[0][axis] + current.rect[1][axis]) * 0.5;
+            const half_size = (current.rect[1][axis] - current.rect[0][axis]) * 0.5 * current.scale;
+
+            current.rect[0][axis] = @floor(center - half_size + _shift);
+            current.rect[1][axis] = @floor(center + half_size + _shift);
+        }
     }
 
     {
@@ -929,165 +1074,5 @@ pub const Block = struct {
 
     pub fn nextPost(self: *Block) ?*Block {
         return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
-    }
-
-    pub fn layout(self: *Block, axis: u1) void {
-        self.resolveFixedSizing(axis);
-        self.resolvePerSizing(axis);
-        self.resolveFitSizing(axis);
-        self.resolveOverflow(axis);
-        self.resolveRect(axis);
-    }
-
-    pub fn resolveFixedSizing(self: *Block, axis: u1) void {
-        var block: ?*Block = self;
-        while (block) |current| : (block = current.nextPre()) {
-            switch (current.sizing[axis]) {
-                .fixed => |fixed| current.size[axis] = fixed,
-                .text => |base| {
-                    current.size[axis] = base + current.text_dim.size[axis] + current.text_padding * 2;
-                },
-                else => {},
-            }
-        }
-    }
-
-    pub fn resolvePerSizing(self: *Block, axis: u1) void {
-        var block: ?*Block = self;
-        while (block) |current| : (block = current.nextPre()) {
-            switch (current.sizing[axis]) {
-                .percent => |percent| {
-                    current.size[axis] = size: {
-                        var node = current.parent;
-
-                        while (node) |curr| : (node = curr.parent) {
-                            switch (curr.sizing[axis]) {
-                                .fixed, .percent => break :size curr.size[axis],
-                                else => {},
-                            }
-                        }
-
-                        break :size 0.0;
-                    } * percent;
-                },
-                else => {},
-            }
-        }
-    }
-
-    pub fn resolveFitSizing(self: *Block, axis: u1) void {
-        var block: ?*Block = self.firstPost();
-        while (block) |current| : (block = current.nextPost()) {
-            switch (current.sizing[axis]) {
-                .fit => {
-                    var total: f32 = 0.0;
-                    var children = current.children.first;
-                    while (children) |child| : (children = child.next) {
-                        if (@backingInt(current.axis) == axis) {
-                            total += child.size[axis];
-                        } else {
-                            total = @max(total, child.size[axis]);
-                        }
-                    }
-
-                    current.size[axis] = total;
-                },
-                else => {},
-            }
-        }
-    }
-
-    pub fn resolveOverflow(self: *Block, axis: u1) void {
-        var block: ?*Block = self;
-        while (block) |current| : (block = current.nextPre()) {
-            const allowed = current.size[axis];
-            const overflow_mask = @as(u2, 1) << axis;
-
-            if (@backingInt(current.axis) != axis and
-                current.flags.overflow & overflow_mask == 0)
-            {
-                var children = current.children.first;
-                while (children) |child| : (children = child.next) {
-                    const child_size = child.size[axis];
-
-                    const overflow = child_size - allowed;
-                    const fix = clamp(overflow, 0, child_size);
-                    if (fix > 0) child.size[axis] -= fix;
-                }
-            }
-
-            if (@backingInt(current.axis) == axis and
-                current.flags.overflow & overflow_mask == 0)
-            {
-                var used: f32 = 0.0;
-                var available: f32 = 0.0;
-
-                var children = current.children.first;
-                while (children) |child| : (children = child.next) {
-                    used += child.size[axis];
-                    available += child.size[axis] * child.shrink[axis];
-                }
-
-                const overflow = used - allowed;
-
-                if (overflow > 0 and available > 0) {
-                    children = current.children.first;
-
-                    while (children) |child| : (children = child.next) {
-                        child.size[axis] -= child.size[axis] *
-                            child.shrink[axis] *
-                            clamp(overflow / available, 0, 1);
-                    }
-                }
-            }
-
-            if (current.flags.overflow & overflow_mask != 0) {
-                var children = current.children.first;
-                while (children) |child| : (children = child.next) {
-                    switch (child.sizing[axis]) {
-                        .percent => |percent| {
-                            child.size[axis] = current.size[axis] * percent;
-                        },
-                        else => {},
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn resolveRect(self: *Block, axis: u1) void {
-        var block: ?*Block = self;
-        while (block) |current| : (block = current.nextPre()) {
-            var position: f32 = 0.0;
-            var bounds: f32 = 0.0;
-
-            var children = current.children.first;
-            while (children) |child| : (children = child.next) {
-                child.position[axis] = position;
-
-                if (@backingInt(current.axis) == axis) {
-                    position += child.size[axis];
-                    bounds += child.size[axis];
-                } else {
-                    bounds = @max(bounds, child.size[axis]);
-                }
-
-                child.rect[0][axis] = current.rect[0][axis] + child.position[axis];
-                child.rect[1][axis] = child.rect[0][axis] + child.size[axis];
-
-                inline for (0..2) |p| {
-                    child.rect[p][axis] = @floor(child.rect[p][axis]);
-                }
-            }
-
-            current.bounds[axis] = bounds;
-
-            const _shift = current.shift[axis];
-            const center = (current.rect[0][axis] + current.rect[1][axis]) * 0.5;
-            const half_size = (current.rect[1][axis] - current.rect[0][axis]) * 0.5 * current.scale;
-
-            current.rect[0][axis] = @floor(center - half_size + _shift);
-            current.rect[1][axis] = @floor(center + half_size + _shift);
-        }
     }
 };
