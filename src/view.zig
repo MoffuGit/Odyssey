@@ -122,6 +122,7 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
 
     local.root = blk(.{});
 
+    pushAttr(.{ .parent = local.root orelse unreachable });
     pushAttr(.{ .width = .fit });
     pushAttr(.{ .height = .fit });
     pushAttr(.{ .font_family = fnt });
@@ -323,11 +324,11 @@ pub fn signal(block: *Block) Signal {
     return sign;
 }
 
-pub fn fmt(comptime format: []const u8, args: anytype) ![]u8 {
+pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
     const frame_arena = local.frameArena();
 
     const required = std.fmt.count(format, args);
-    const buffer = try frame_arena.alloc(u8, required);
+    const buffer = frame_arena.alloc(u8, required) catch @panic("OOM");
 
     return std.fmt.bufPrint(buffer, format, args) catch unreachable;
 }
@@ -377,13 +378,6 @@ pub fn blk(options: Block.Options) *Block {
         }
     }
 
-    pushAttr(.{ .parent = block });
-
-    if (block.flags.padding) {
-        const value = local.stacks.get(.padding).head.?.value;
-        spacer(value.@"0", value.@"1");
-    }
-
     local.block_count += 1;
 
     if (block.flags.text) {
@@ -393,18 +387,6 @@ pub fn blk(options: Block.Options) *Block {
     if (block.flags.animate) assert(block.key != null);
 
     return block;
-}
-
-pub fn blkEnd() void {
-    const block = local.stacks.get(.parent).head.?.value;
-    if (block.flags.padding) {
-        const value = local.stacks.get(.padding).head.?.value;
-        spacer(value.@"0", value.@"1");
-
-        popAttr(.padding);
-    }
-
-    popAttr(.parent);
 }
 
 pub fn pushAttr(attr: Attribute) void {
@@ -432,19 +414,12 @@ pub fn popAttrs(comptime fields: []const StackField) void {
 }
 
 pub fn nextAttr(attr: Attribute) void {
-    assert(attr != .padding);
-
     pushAttr(attr);
     flagStack(meta.activeTag(attr));
 }
 
 fn flagStack(field: StackField) void {
     local.pop_flags |= stackFlag(field);
-}
-
-pub fn padding(sizing: Sizing, factor: f32) void {
-    pushAttr(.{ .padding = .{ sizing, factor } });
-    nextFlag().padding = true;
 }
 
 pub fn shrink(factor: f32) void {
@@ -545,7 +520,6 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
     shrink(factor);
 
     _ = blk(.{});
-    blkEnd();
 }
 
 pub fn button(str: []const u8) Signal {
@@ -557,7 +531,6 @@ pub fn button(str: []const u8) Signal {
             .animate = true,
         },
     });
-    blkEnd();
 
     return signal(block);
 }
@@ -648,7 +621,6 @@ pub const Attribute = union(enum) {
     radius: [4]f32,
     border: [4]f32,
     thickness: f32,
-    padding: struct { Sizing, f32 },
     font_size: f32,
     font_family: u64,
     text_color: [4]f32,
@@ -831,7 +803,6 @@ pub const Block = struct {
         mouse: bool = false,
         background: bool = false,
         border: bool = false,
-        padding: bool = false,
         text: bool = false,
         animate: bool = false,
     };

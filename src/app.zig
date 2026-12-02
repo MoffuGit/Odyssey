@@ -192,21 +192,31 @@ pub fn render() !void {
             {
                 view.shrink(1.0);
                 view.background(.{ 0.0118, 0.00784, 0.00784, 1.0 });
-                view.padding(.grow, 1.0);
                 view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
                 view.textAlign(.right);
 
-                _ = view.blk(.{
-                    .str = "zig build run@@@green",
-                    .flags = .{ .text = true },
+                view.pushAttr(.{
+                    .parent = view.blk(.{
+                        .str = "zig build run@@@green",
+                        .flags = .{ .text = true },
+                    }),
                 });
-                defer view.blkEnd();
+                view.spacer(.grow, 1.0);
+
+                defer {
+                    view.spacer(.grow, 1.0);
+                    view.popAttr(.parent);
+                }
 
                 view.col();
-                view.padding(.grow, 1.0);
 
-                _ = view.blk(.{});
-                defer view.blkEnd();
+                view.pushAttr(.{ .parent = view.blk(.{}) });
+                view.spacer(.grow, 1.0);
+
+                defer {
+                    view.spacer(.grow, 1.0);
+                    view.popAttr(.parent);
+                }
 
                 view.size(.{ .text = 100.0 });
                 view.rounded(12.0);
