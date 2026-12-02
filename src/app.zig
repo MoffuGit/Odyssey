@@ -195,12 +195,7 @@ pub fn render() !void {
                 view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
                 view.textAlign(.right);
 
-                view.pushAttr(.{
-                    .parent = view.blk(.{
-                        .str = "zig build run@@@green",
-                        .flags = .{ .text = true },
-                    }),
-                });
+                view.pushAttr(.{ .parent = view.blk(.{}) });
                 view.spacer(.grow, 1.0);
 
                 defer {

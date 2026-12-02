@@ -423,8 +423,7 @@ fn flagStack(field: StackField) void {
 }
 
 pub fn shrink(factor: f32) void {
-    const parent = local.stacks.get(.parent).head;
-    const axis: Axis = if (parent) |p| p.value.axis else .x;
+    const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
 
     switch (axis) {
         .x => nextAttr(.{ .width_shrink = factor }),
@@ -509,8 +508,7 @@ pub fn row() void {
 }
 
 pub fn spacer(sizing: Sizing, factor: f32) void {
-    const parent = local.stacks.get(.parent).head;
-    const axis: Axis = if (parent) |p| p.value.axis else .x;
+    const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
 
     switch (axis) {
         .x => width(sizing),
@@ -853,10 +851,10 @@ pub const Block = struct {
     };
 
     fn build(self: *Block, view: *View, flags: Flags) void {
-        if (view.stacks.get(.parent).head) |parent| {
-            parent.value.child_count += 1;
-            parent.value.children.append(self);
-            self.parent = parent.value;
+        if (view.stacks.get(.parent).head) |p| {
+            p.value.child_count += 1;
+            p.value.children.append(self);
+            self.parent = p.value;
         }
 
         if (view.stacks.get(.axis).head) |node| self.axis = node.value;
@@ -930,8 +928,7 @@ pub const Block = struct {
     }
 
     pub fn nextPost(self: *Block) ?*Block {
-        const parent = self.parent orelse return null;
-        return if (self.next) |sibling| sibling.firstPost() else parent;
+        return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
     }
 
     pub fn layout(self: *Block, axis: u1) void {
@@ -960,19 +957,18 @@ pub const Block = struct {
         while (block) |current| : (block = current.nextPre()) {
             switch (current.sizing[axis]) {
                 .percent => |percent| {
-                    const parent_size = parent_size: {
+                    current.size[axis] = size: {
                         var node = current.parent;
-                        while (node) |parent| : (node = parent.parent) {
-                            switch (parent.sizing[axis]) {
-                                .fixed, .percent => break :parent_size parent.size[axis],
+
+                        while (node) |curr| : (node = curr.parent) {
+                            switch (curr.sizing[axis]) {
+                                .fixed, .percent => break :size curr.size[axis],
                                 else => {},
                             }
                         }
 
-                        break :parent_size 0.0;
-                    };
-
-                    current.size[axis] = parent_size * percent;
+                        break :size 0.0;
+                    } * percent;
                 },
                 else => {},
             }
