@@ -1,4 +1,5 @@
 const std = @import("std");
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const Io = std.Io;
@@ -8,6 +9,8 @@ const builtin = @import("builtin");
 pub var cpu_count: usize = 2;
 pub var gpa: Allocator = if (builtin.is_test) testing.allocator else undefined;
 pub var io: Io = if (builtin.is_test) testing.io else undefined;
+
+threadlocal var temp_arena: ?ArenaAllocator = null;
 
 pub fn init(__gpa: Allocator, __io: Io) !void {
     gpa = __gpa;
@@ -29,6 +32,20 @@ pub fn logFn(
     terminal.mode = .escape_codes;
 
     return logFileTerminal(level, scope, format, args, terminal) catch {};
+}
+
+pub fn temp() Allocator {
+    if (temp_arena) |arena| return arena.allocator();
+
+    temp_arena = .init(gpa);
+
+    return temp_arena orelse unreachable;
+}
+
+pub fn resetTemp() void {
+    if (temp_arena) |*arena| {
+        _ = arena.reset(.retain_capacity);
+    }
 }
 
 pub fn logFileTerminal(

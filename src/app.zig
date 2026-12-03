@@ -21,6 +21,7 @@ const font = @import("font.zig");
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
+const global = @import("global.zig");
 
 const log = std.log.scoped(.app);
 
@@ -79,6 +80,8 @@ pub fn run() !void {
 
 pub fn displayCallback() bool {
     display() catch |err| log.err("frame err={}", .{err});
+
+    global.resetTemp();
 
     return true;
 }
