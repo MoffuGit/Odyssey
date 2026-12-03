@@ -5,6 +5,7 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const testing = std.testing;
 
+const async = @import("async.zig");
 const cfg = @import("config.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
 const core = @import("core.zig");
@@ -57,7 +58,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
     const inter = try font.fromBytes(embedded.geist_mono, 0);
     app.collection = try font.addCollection(&.{inter});
 
-    try app.display.init(displayCallback, io);
+    try app.display.init(displayCallback);
     errdefer app.display.deinit();
 
     win.setEventCallback(.window_resized, windowResize);
@@ -73,7 +74,7 @@ pub fn deinit() void {
 pub fn run() !void {
     _ = try cfg.insert(cfg.root(), "workspace");
 
-    try app.display.run();
+    try async.run(.until_done);
 }
 
 pub fn displayCallback() bool {
@@ -83,9 +84,7 @@ pub fn displayCallback() bool {
 }
 
 pub fn display() !void {
-    if (app.quit) {
-        app.display.stop();
-    }
+    if (app.quit) async.stop();
 
     win.poll();
     while (win.popEvent()) |evt| {

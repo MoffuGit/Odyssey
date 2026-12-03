@@ -30,13 +30,9 @@ pub const Core = struct {
 
     io: Io,
     future: Io.Future(void),
-    loop: async.Loop,
 
     wakeup: async.Waker,
     wakeup_c: async.Completion,
-
-    stop: async.Waker,
-    stop_c: async.Completion,
 
     events: queue.Spsc(Event),
     messages: queue.Spsc(Message),
@@ -58,11 +54,8 @@ pub fn init(gpa: Allocator, io: Io) !void {
         .frame = 0,
         .messages = undefined,
         .io = io,
-        .stop = undefined,
-        .stop_c = .noop,
-        .wakeup = undefined,
+        .wakeup = .noop,
         .wakeup_c = .noop,
-        .loop = undefined,
         .future = undefined,
         .entities = undefined,
         .root = undefined,
@@ -89,25 +82,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
 
     core.root = core.entities.get(key) orelse unreachable;
 
-    try scheduler.init(gpa, io);
-    errdefer scheduler.deinit();
-
-    try core.loop.init(io);
-    errdefer core.loop.deinit();
-
-    core.wakeup = try core.loop.await(&core.wakeup_c, wakeupCallback);
     errdefer core.wakeup.deinit();
-
-    core.stop = try core.loop.await(&core.stop_c, struct {
-        fn stop(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
-            res catch unreachable;
-
-            core.loop.stop();
-
-            return false;
-        }
-    }.stop);
-    errdefer core.stop.deinit();
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -124,16 +99,13 @@ pub fn init(gpa: Allocator, io: Io) !void {
 }
 
 pub fn deinit() void {
-    core.stop.wake() catch {};
+    pushMsg(.stop) catch unreachable;
+
+    core.wakeup.wake() catch {};
+
     core.future.await(core.io);
 
-    scanner.stop();
-    scheduler.deinit();
-    scanner.deinit();
-
-    core.stop.deinit();
     core.wakeup.deinit();
-    core.loop.deinit();
 
     var events: [128]Event = undefined;
     const events_len = core.events.pop(&events);
@@ -154,7 +126,21 @@ pub fn deinit() void {
 }
 
 fn run(gpa: Allocator, started: *Io.Event, result: *anyerror!void) void {
+    async.init(core.io) catch |err| {
+        result.* = err;
+        started.set(core.io);
+        return;
+    };
+    defer async.deinit();
+
     scanner.init(gpa, core.io) catch |err| {
+        result.* = err;
+        started.set(core.io);
+        return;
+    };
+    defer scanner.deinit();
+
+    listen() catch |err| {
         result.* = err;
         started.set(core.io);
         return;
@@ -162,9 +148,13 @@ fn run(gpa: Allocator, started: *Io.Event, result: *anyerror!void) void {
 
     started.set(core.io);
 
-    core.loop.run(.until_done) catch |err| {
+    async.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
     };
+}
+
+fn listen() !void {
+    core.wakeup = try async.await(&core.wakeup_c, wakeupCallback);
 }
 
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
@@ -182,10 +172,14 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
                 log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
             },
             .close_worktree => |key| scanner.close(key),
+            .stop => {
+                scanner.stop();
+                async.stop();
+            },
         }
 
         switch (msg) {
-            .echo, .close_worktree => {},
+            .echo, .close_worktree, .stop => {},
             .open_worktree => |data| chunks.free(data.abs_path),
         }
     }
@@ -266,7 +260,7 @@ pub fn pushMsg(msg: Message) !void {
     const chunks = core.thread_safe_chunks.threadSafeAllocator();
 
     const dupe: Message = switch (msg) {
-        .echo, .close_worktree => msg,
+        .echo, .close_worktree, .stop => msg,
         .open_worktree => |data| .{
             .open_worktree = .{
                 .abs_path = try chunks.dupe(u8, data.abs_path),
@@ -343,6 +337,7 @@ pub const Message = union(enum) {
         abs_path: []const u8,
     },
     close_worktree: Key,
+    stop,
 };
 
 pub const Event = union(enum) {
@@ -400,6 +395,9 @@ test "Worktree" {
     try init(gpa, io);
     defer deinit();
 
+    try scheduler.init(gpa, io);
+    defer scheduler.deinit();
+
     try pushCmd(.{ .open_worktree = chromium_path });
     try flush();
 
@@ -432,6 +430,9 @@ test "benchmark: Worktree initial scan" {
 
     try init(gpa, io);
     defer deinit();
+
+    try scheduler.init(gpa, io);
+    defer scheduler.deinit();
 
     var bench: Bench = .init();
     defer bench.deinit();

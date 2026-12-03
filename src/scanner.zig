@@ -61,7 +61,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
 
     try scanner.worktrees.init(64, .{}, arena);
 
-    scanner.waker = try core.core.loop.await(&scanner.waker_c, wakeupCallback);
+    scanner.waker = try async.await(&scanner.waker_c, wakeupCallback);
 }
 
 pub fn stop() void {

@@ -27,8 +27,14 @@ pub fn main(init: std.process.Init) !void {
 
     try global.init();
 
+    try async.init(io);
+    defer async.deinit();
+
     try core.init(gpa, io);
     defer core.deinit();
+
+    try scheduler.init(gpa, io);
+    defer scheduler.deinit();
 
     try renderer.init();
     defer renderer.deinit();

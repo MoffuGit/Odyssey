@@ -1,5 +1,4 @@
 const std = @import("std");
-const Io = std.Io;
 
 const macos = @import("macos");
 const objc = @import("objc");
@@ -13,18 +12,13 @@ const Display = @This();
 display_c: async.Completion,
 display_link: *macos.video.DisplayLink,
 waker: async.Waker,
-loop: async.Loop,
 
-pub fn init(self: *Display, comptime function: *const fn () bool, io: Io) !void {
+pub fn init(self: *Display, comptime function: *const fn () bool) !void {
     self.* = .{
         .display_link = undefined,
         .display_c = .noop,
-        .waker = undefined,
-        .loop = undefined,
+        .waker = .noop,
     };
-
-    try self.loop.init(io);
-    errdefer self.loop.deinit();
 
     const Callback = struct {
         pub fn callback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
@@ -37,7 +31,7 @@ pub fn init(self: *Display, comptime function: *const fn () bool, io: Io) !void 
         }
     };
 
-    self.waker = try self.loop.await(&self.display_c, Callback.callback);
+    self.waker = try async.await(&self.display_c, Callback.callback);
     errdefer self.waker.deinit();
 
     self.display_link = try macos.video.DisplayLink.createWithActiveCGDisplays();
@@ -56,14 +50,6 @@ pub fn init(self: *Display, comptime function: *const fn () bool, io: Io) !void 
     );
 
     try self.display_link.start();
-}
-
-pub fn run(self: *Display) !void {
-    try self.loop.run(.until_done);
-}
-
-pub fn stop(self: *Display) void {
-    self.loop.stop();
 }
 
 pub fn deinit(self: *Display) void {

@@ -24,6 +24,147 @@ const Task = scheduler.Task;
 
 const log = std.log.scoped(.async);
 
+threadlocal var local: Loop = undefined;
+
+pub fn init(io: Io) !void {
+    const kq = posix.system.kqueue();
+
+    switch (posix.errno(kq)) {
+        .SUCCESS => {},
+        else => |err| return posix.unexpectedErrno(err),
+    }
+
+    local = .{
+        .tasks = undefined,
+        .wakeup = undefined,
+        .io = io,
+        .kq = kq,
+        .inflight = 0,
+        .stopped = false,
+        .timers = .{ .context = {} },
+        .canceling = .empty,
+        .submissions = .empty,
+        .completions = .empty,
+        .cancellations = .empty,
+        .time = undefined,
+    };
+
+    local.wakeup = try .init();
+    errdefer local.wakeup.deinit();
+
+    local.tasks.init();
+
+    try local.wakeup.register(&local);
+}
+
+pub fn deinit() void {
+    assert(local.kq > -1);
+
+    _ = posix.system.close(local.kq);
+    local.kq = -1;
+}
+
+pub fn run(mode: Loop.RunMode) !void {
+    switch (mode) {
+        .no_wait => try local.tick(false),
+        .once => try local.tick(true),
+        .until_done => while (!local.done()) try local.tick(true),
+    }
+}
+
+pub fn stop() void {
+    local.stopped = true;
+}
+
+pub fn mach(
+    completion: *Completion,
+    function: anytype,
+    data: MachPort,
+) void {
+    completion.set(
+        function,
+        .machport,
+        data,
+    );
+
+    local.submit(completion);
+}
+
+pub fn cancel(
+    completion: *Completion,
+    function: anytype,
+    target: *Completion,
+) void {
+    completion.set(
+        function,
+        .cancel,
+        target,
+    );
+
+    local.submit(completion);
+}
+
+pub fn timer(
+    completion: *Completion,
+    callback: anytype,
+    ms: u64,
+) void {
+    completion.set(
+        callback,
+        .timer,
+        .{
+            .next = undefined,
+            .completion = completion,
+            .ms = ms,
+        },
+    );
+
+    local.submit(completion);
+}
+
+pub fn read(
+    completion: *Completion,
+    callback: anytype,
+    fd: posix.fd_t,
+    buffer: ReadBuffer,
+) void {
+    completion.set(
+        callback,
+        .read,
+        .{
+            .fd = fd,
+            .buffer = buffer,
+        },
+    );
+
+    local.submit(completion);
+}
+pub fn await(
+    completion: *Completion,
+    function: anytype,
+) !Waker {
+    const waker: Waker = try .init();
+
+    const TypeErased =
+        struct {
+            fn complete(c: *Completion, loop: *Loop, res: Canceled!void) bool {
+                Mach.drain(c.operation.machport.port);
+
+                return @call(.always_inline, function, .{ c, loop, res });
+            }
+        };
+
+    completion.set(
+        TypeErased.complete,
+        .machport,
+        .{ .port = waker.port, .buffer = .{ .array = undefined } },
+    );
+
+    local.submit(completion);
+
+    return waker;
+}
+
 pub const Loop = struct {
     kq: posix.fd_t,
     wakeup: Wakeup,
@@ -38,52 +179,10 @@ pub const Loop = struct {
     stopped: bool,
     io: Io,
 
-    pub fn init(self: *Loop, io: Io) !void {
-        const kq = posix.system.kqueue();
-
-        switch (posix.errno(kq)) {
-            .SUCCESS => {},
-            else => |err| return posix.unexpectedErrno(err),
-        }
-
-        self.* = .{
-            .tasks = undefined,
-            .wakeup = undefined,
-            .io = io,
-            .kq = kq,
-            .inflight = 0,
-            .stopped = false,
-            .timers = .{ .context = {} },
-            .canceling = .empty,
-            .submissions = .empty,
-            .completions = .empty,
-            .cancellations = .empty,
-            .time = undefined,
-        };
-
-        self.wakeup = try .init();
-        errdefer self.wakeup.deinit();
-
-        self.tasks.init();
-
-        try self.wakeup.register(self);
-    }
-
-    pub fn deinit(self: *Loop) void {
-        assert(self.kq > -1);
-
-        _ = posix.system.close(self.kq);
-        self.kq = -1;
-    }
-
     pub fn done(self: *Loop) bool {
         return self.stopped or (self.submissions.is_empty() and
             self.completions.is_empty() and
             self.inflight == 0);
-    }
-
-    pub fn stop(self: *Loop) void {
-        self.stopped = true;
     }
 
     pub const RunMode = enum {
@@ -91,14 +190,6 @@ pub const Loop = struct {
         once,
         until_done,
     };
-
-    pub fn run(self: *Loop, mode: RunMode) !void {
-        switch (mode) {
-            .no_wait => try self.tick(false),
-            .once => try self.tick(true),
-            .until_done => while (!self.done()) try self.tick(true),
-        }
-    }
 
     pub fn tick(self: *Loop, wait: bool) !void {
         var should_wait: bool = wait;
@@ -329,100 +420,6 @@ pub const Loop = struct {
             },
             .noop => unreachable,
         }
-    }
-
-    pub fn mach(
-        self: *Loop,
-        completion: *Completion,
-        function: anytype,
-        data: MachPort,
-    ) void {
-        completion.set(
-            function,
-            .machport,
-            data,
-        );
-
-        self.submit(completion);
-    }
-
-    pub fn cancel(
-        self: *Loop,
-        completion: *Completion,
-        function: anytype,
-        target: *Completion,
-    ) void {
-        completion.set(
-            function,
-            .cancel,
-            target,
-        );
-
-        self.submit(completion);
-    }
-
-    pub fn timer(
-        self: *Loop,
-        completion: *Completion,
-        callback: anytype,
-        ms: u64,
-    ) void {
-        completion.set(
-            callback,
-            .timer,
-            .{
-                .next = undefined,
-                .completion = completion,
-                .ms = ms,
-            },
-        );
-
-        self.submit(completion);
-    }
-
-    pub fn read(
-        self: *Loop,
-        completion: *Completion,
-        callback: anytype,
-        fd: posix.fd_t,
-        buffer: ReadBuffer,
-    ) void {
-        completion.set(
-            callback,
-            .read,
-            .{
-                .fd = fd,
-                .buffer = buffer,
-            },
-        );
-
-        self.submit(completion);
-    }
-    pub fn await(
-        self: *Loop,
-        completion: *Completion,
-        function: anytype,
-    ) !Waker {
-        const waker: Waker = try .init();
-
-        const TypeErased =
-            struct {
-                fn complete(c: *Completion, loop: *Loop, res: Canceled!void) bool {
-                    Mach.drain(c.operation.machport.port);
-
-                    return @call(.always_inline, function, .{ c, loop, res });
-                }
-            };
-
-        completion.set(
-            TypeErased.complete,
-            .machport,
-            .{ .port = waker.port, .buffer = .{ .array = undefined } },
-        );
-
-        self.submit(completion);
-
-        return waker;
     }
 };
 
@@ -778,6 +775,8 @@ const Wakeup = struct {
 };
 
 pub const Waker = struct {
+    pub const noop: Waker = .{ .port = system.MACH.PORT.NULL };
+
     port: system.mach_port_name_t,
 
     pub fn init() !Waker {
@@ -819,6 +818,8 @@ pub const Waker = struct {
     }
 
     pub fn wake(self: *const Waker) !void {
+        if (self.port == system.MACH.PORT.NULL) return;
+
         var msg: posix.system.mach_msg_header_t = .{
             .msgh_bits = @backingInt(system.MACH.MSG.TYPE.COPY_SEND),
             .msgh_size = @sizeOf(posix.system.mach_msg_header_t),
@@ -851,6 +852,8 @@ pub const Waker = struct {
     }
 
     pub fn deinit(self: *const Waker) void {
+        if (self.port == system.MACH.PORT.NULL) return;
+
         _ = Mach.mach_port_destroy(
             posix.system.mach_task_self(),
             self.port,
@@ -861,9 +864,8 @@ pub const Waker = struct {
 test "mach port" {
     const io = testing.io;
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     const mach_self = posix.system.mach_task_self();
     var mach_port: posix.system.mach_port_name_t = undefined;
@@ -895,7 +897,7 @@ test "mach port" {
     var mach_test: MachTest = .{};
     var buffer: [@sizeOf(posix.system.mach_msg_header_t)]u8 = undefined;
 
-    loop.mach(
+    mach(
         &mach_test.completion,
         MachTest.machport,
         .{
@@ -904,7 +906,7 @@ test "mach port" {
         },
     );
 
-    try loop.run(.no_wait);
+    try run(.no_wait);
     try testing.expect(!mach_test.called);
 
     var msg: posix.system.mach_msg_header_t = .{
@@ -929,11 +931,11 @@ test "mach port" {
         ),
     );
 
-    try loop.run(.until_done);
+    try run(.until_done);
     try testing.expect(mach_test.called);
 
     mach_test.called = false;
-    loop.mach(
+    mach(
         &mach_test.completion,
         MachTest.machport,
         .{
@@ -942,17 +944,16 @@ test "mach port" {
         },
     );
 
-    try loop.run(.no_wait);
-    try loop.run(.no_wait);
+    try run(.no_wait);
+    try run(.no_wait);
     try testing.expect(!mach_test.called);
 }
 
 test "cancel mach port" {
     const io = testing.io;
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     const mach_self = posix.system.mach_task_self();
     var mach_port: posix.system.mach_port_name_t = undefined;
@@ -984,7 +985,7 @@ test "cancel mach port" {
     var mach_test: MachTest = .{};
     var buffer: [@sizeOf(posix.system.mach_msg_header_t)]u8 = undefined;
 
-    loop.mach(
+    mach(
         &mach_test.completion,
         MachTest.machport,
         .{
@@ -993,7 +994,7 @@ test "cancel mach port" {
         },
     );
 
-    for (0..10) |_| try loop.run(.no_wait);
+    for (0..10) |_| try run(.no_wait);
     try testing.expect(!mach_test.called);
 
     const Cancelation = struct {
@@ -1008,9 +1009,9 @@ test "cancel mach port" {
     };
     var cancellation: Cancelation = .{};
 
-    loop.cancel(&cancellation.completion, Cancelation.callback, &mach_test.completion);
+    cancel(&cancellation.completion, Cancelation.callback, &mach_test.completion);
 
-    for (0..10) |_| try loop.run(.no_wait);
+    for (0..10) |_| try run(.no_wait);
 
     try testing.expect(!mach_test.called);
     try testing.expect(cancellation.called);
@@ -1038,16 +1039,15 @@ test "cancel mach port" {
         ),
     );
     // We should receive now!
-    for (0..10) |_| try loop.run(.no_wait);
+    for (0..10) |_| try run(.no_wait);
     try testing.expect(!mach_test.called);
 }
 
 test "timer completes" {
     const io = testing.io;
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     const TimerTest = struct {
         called: bool = false,
@@ -1063,13 +1063,13 @@ test "timer completes" {
 
     var timer_test: TimerTest = .{};
 
-    loop.timer(
+    timer(
         &timer_test.completion,
         TimerTest.timer,
         0,
     );
 
-    try loop.run(.until_done);
+    try run(.until_done);
 
     try testing.expect(timer_test.called);
 }
@@ -1077,9 +1077,8 @@ test "timer completes" {
 test "timer rearms when callback returns true" {
     const io = testing.io;
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     const TimerTest = struct {
         times: u8 = 0,
@@ -1095,13 +1094,13 @@ test "timer rearms when callback returns true" {
 
     var timer_test: TimerTest = .{};
 
-    loop.timer(
+    timer(
         &timer_test.completion,
         TimerTest.timer,
         0,
     );
 
-    try loop.run(.until_done);
+    try run(.until_done);
 
     try testing.expectEqual(@as(u8, 2), timer_test.times);
 }
@@ -1109,9 +1108,8 @@ test "timer rearms when callback returns true" {
 test "cancel timer" {
     const io = testing.io;
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     const TimerTest = struct {
         called: bool = false,
@@ -1127,13 +1125,13 @@ test "cancel timer" {
 
     var timer_test: TimerTest = .{};
 
-    loop.timer(
+    timer(
         &timer_test.completion,
         TimerTest.timer,
         std.time.ms_per_s,
     );
 
-    try loop.run(.no_wait);
+    try run(.no_wait);
 
     const Cancelation = struct {
         completion: Completion = .noop,
@@ -1147,9 +1145,9 @@ test "cancel timer" {
     };
     var cancellation: Cancelation = .{};
 
-    loop.cancel(&cancellation.completion, Cancelation.callback, &timer_test.completion);
+    cancel(&cancellation.completion, Cancelation.callback, &timer_test.completion);
 
-    try loop.run(.until_done);
+    try run(.until_done);
 
     try testing.expect(!timer_test.called);
     try testing.expect(cancellation.called);
@@ -1177,9 +1175,8 @@ test "read completion" {
     try scheduler.init(arena.allocator(), io);
     defer scheduler.deinit();
 
-    var loop: Loop = undefined;
-    try loop.init(io);
-    defer loop.deinit();
+    try init(io);
+    defer deinit();
 
     var temp = std.testing.tmpDir(.{});
     defer temp.cleanup();
@@ -1190,9 +1187,9 @@ test "read completion" {
     var buffer: [1024]u8 = undefined;
     var reader: ReadTest = .{};
 
-    loop.read(&reader.completion, ReadTest.reader, file.handle, .{ .slice = &buffer });
+    read(&reader.completion, ReadTest.reader, file.handle, .{ .slice = &buffer });
 
-    try loop.run(.until_done);
+    try run(.until_done);
 
     try testing.expectEqualStrings("expected text", buffer[0..reader.readed]);
 }
