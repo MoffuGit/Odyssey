@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const clamp = std.math.clamp;
 const heap = std.heap;
+const mem = std.mem;
 const meta = std.meta;
 const testing = std.testing;
 const Wyhash = std.hash.Wyhash;
@@ -340,7 +341,7 @@ pub fn end() void {
     _ = local.frame_arenas[frame_index].reset(.retain_capacity);
 }
 
-pub fn getSeed() u64 {
+pub fn activeSeed() u64 {
     var seed: u64 = 0;
     var iter = local.stacks.get(.parent).iterator();
     while (iter.next()) |node| {
@@ -355,12 +356,13 @@ pub fn getSeed() u64 {
 
 pub fn keyFromString(seed: u64, str: []const u8) ?u64 {
     var key: ?u64 = null;
-    if (std.mem.find(u8, str, "@@@")) |index| {
-        const chunk = str[index + "@@@".len ..];
+    const chunk = if (mem.find(u8, str, "@@@")) |index|
+        str[index + "@@@".len ..]
+    else
+        str;
 
-        if (chunk.len != 0) {
-            key = Wyhash.hash(seed, chunk);
-        }
+    if (chunk.len != 0) {
+        key = Wyhash.hash(seed, chunk);
     }
 
     return key;
@@ -484,7 +486,7 @@ pub fn blk(options: Block.Options) *Block {
 
     const cached = bkl: {
         const str = options.str orelse break :bkl null;
-        const key = keyFromString(getSeed(), str) orelse break :bkl null;
+        const key = keyFromString(activeSeed(), str) orelse break :bkl null;
 
         if (local.block_cache.get(key)) |c| {
             const block: *Block = @fieldParentPtr("cached", c);
