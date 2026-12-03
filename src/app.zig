@@ -28,8 +28,6 @@ const log = std.log.scoped(.app);
 var app: App = undefined;
 
 const App = struct {
-    io: Io,
-    gpa: Allocator,
     arena: ArenaAllocator,
     chunks: ChunkAllocator,
     display: Display,
@@ -41,16 +39,14 @@ const App = struct {
     quit: bool,
 };
 
-pub fn init(gpa: Allocator, io: Io) !void {
+pub fn init() !void {
     app = .{
         .quit = false,
-        .frame_arena = .init(gpa),
+        .frame_arena = .init(global.gpa),
         .collection = 0,
         .frame = 0,
-        .io = io,
-        .gpa = gpa,
-        .arena = .init(gpa),
-        .chunks = .init(gpa),
+        .arena = .init(global.gpa),
+        .chunks = .init(global.gpa),
         .window_states = .empty,
         .display = undefined,
         .cmds = .empty,
@@ -81,7 +77,7 @@ pub fn run() !void {
 pub fn displayCallback() bool {
     display() catch |err| log.err("frame err={}", .{err});
 
-    global.resetTemp();
+    global.tarenaReset();
 
     return true;
 }
@@ -374,7 +370,7 @@ pub const WindowState = struct {
             .handle = undefined,
         };
 
-        try self.view.init(app.gpa);
+        try self.view.init();
         errdefer self.view.deinit();
 
         try self.win.init(opts);
@@ -382,7 +378,7 @@ pub const WindowState = struct {
 
         self.win.setUserdata(self);
 
-        try self.handle.init(&self.win, app.gpa, app.io);
+        try self.handle.init(&self.win);
     }
 
     pub fn deinit(self: *WindowState) void {

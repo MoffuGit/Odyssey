@@ -16,9 +16,10 @@ const renderer = @import("renderer.zig");
 const scheduler = @import("scheduler.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
+const log = @import("log.zig");
 
 pub const std_options: std.Options = .{
-    .logFn = global.logFn,
+    .logFn = log.logFn,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -26,6 +27,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     try global.init(gpa, io);
+    defer global.deinit();
 
     try async.init();
     defer async.deinit();
@@ -45,10 +47,10 @@ pub fn main(init: std.process.Init) !void {
     try win.init("Odyssey", 0);
     defer win.deinit();
 
-    try config.init(gpa);
-    defer config.deinit(gpa);
+    try config.init();
+    defer config.deinit();
 
-    try app.init(gpa, io);
+    try app.init();
     defer app.deinit();
 
     try app.pushCmd(.open_window);

@@ -90,19 +90,6 @@ pub fn push(task: *Task) !void {
     taskAdded();
 }
 
-fn register(worker: *Worker) void {
-    var head = scheduler.workers.load(.monotonic);
-    while (true) {
-        worker.next = head;
-        head = scheduler.workers.cmpxchgWeak(
-            head,
-            worker,
-            .release,
-            .monotonic,
-        ) orelse break;
-    }
-}
-
 const Worker = struct {
     queue: Queue,
     next: ?*Worker,
@@ -119,7 +106,17 @@ const Worker = struct {
 
         local = self;
 
-        register(self);
+        var head = scheduler.workers.load(.monotonic);
+
+        while (true) {
+            self.next = head;
+            head = scheduler.workers.cmpxchgWeak(
+                head,
+                self,
+                .release,
+                .monotonic,
+            ) orelse break;
+        }
 
         while (true) {
             const task = try self.pop();

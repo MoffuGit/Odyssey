@@ -8,6 +8,7 @@ const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const HashTable = datastruct.HashTable;
+const global = @import("global.zig");
 
 const DELIMITER: u8 = '.';
 
@@ -25,24 +26,24 @@ const Cached = struct {
     prev: ?*Cached = null,
 };
 
-pub fn init(gpa: Allocator) !void {
+pub fn init() !void {
     config = .{
         .cache = undefined,
         .generation = 0,
-        .chunks = .init(gpa),
+        .chunks = .init(global.gpa),
         .root = undefined,
     };
 
     errdefer config.chunks.deinit();
 
-    try config.cache.init(1024, .{}, gpa);
-    errdefer config.cache.deinit(gpa);
+    try config.cache.init(1024, .{}, global.gpa);
+    errdefer config.cache.deinit(global.gpa);
 
     config.root = try create("root");
 }
 
-pub fn deinit(gpa: Allocator) void {
-    config.cache.deinit(gpa);
+pub fn deinit() void {
+    config.cache.deinit(global.gpa);
     config.chunks.deinit();
 }
 
@@ -218,10 +219,8 @@ pub const Property = struct {
 };
 
 test "Config tree" {
-    const gpa = testing.allocator;
-
-    try init(gpa);
-    defer deinit(gpa);
+    try init();
+    defer deinit();
 
     const first = try insert(config.root, "first");
     _ = try insert(first, "100");

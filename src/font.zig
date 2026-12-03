@@ -28,20 +28,16 @@ const Cache = struct {
     collections: HashTable(u64, Collection, Collection.Context),
     atlas: Atlas,
     atlas_gen: u64,
-    buffer: std.ArrayList(u8),
-    piece_buffer: std.ArrayList(Piece),
 };
 
 pub fn init() !void {
     cache = .{
         .atlas_gen = 0,
-        .piece_buffer = .empty,
         .arena = .init(global.gpa),
         .data = undefined,
         .fonts = undefined,
         .atlas = undefined,
         .collections = undefined,
-        .buffer = .empty,
     };
 
     const arena = cache.arena.allocator();
@@ -58,8 +54,6 @@ pub fn init() !void {
 pub fn deinit() void {
     cache.atlas.deinit();
     cache.arena.deinit();
-    cache.buffer.deinit(global.gpa);
-    cache.piece_buffer.deinit(global.gpa);
 }
 
 pub fn fromPath(abs_path: []const u8, index: u32, io: Io) !Tag {
@@ -117,7 +111,7 @@ pub fn addFont(data: *Data, index: u32, tag: Tag) !void {
 
     const font = try arena.create(Font);
 
-    try font.init(data, index, tag, arena, global.gpa);
+    try font.init(data, index, tag, arena);
     cache.fonts.insert(tag.font_hash, font);
 }
 
@@ -152,6 +146,8 @@ pub fn run(key: u64, str: []const u8) !Run {
     context.ShapeEnd();
 
     const arena = cache.arena.allocator();
+    var temp_pieces: SinglyLinkedList(PieceNode) = .empty;
+    var count: usize = 0;
 
     var kb_run: kb.kbts_run = undefined;
     while (context.ShapeRun(&kb_run) != 0) {
@@ -175,17 +171,27 @@ pub fn run(key: u64, str: []const u8) !Run {
                 .descent = font.metrics.descent,
             };
 
-            try cache.piece_buffer.append(global.gpa, piece);
+            const node = try global.tarena().create(PieceNode);
+            node.* = .{ .piece = piece };
+            temp_pieces.append(node);
+            count += 1;
         }
+    }
+
+    const pieces = try arena.alloc(Piece, count);
+
+    var idx: usize = 0;
+    var iter = temp_pieces.iterator();
+    while (iter.next()) |node| : (idx += 1) {
+        pieces[idx] = node.piece;
     }
 
     const new = try arena.create(Run);
     new.* = .{
         .str = try arena.dupe(u8, str),
-        .pieces = try arena.dupe(Piece, cache.piece_buffer.items),
+        .pieces = pieces,
     };
     collection.runs.insert(new.str, new);
-    cache.piece_buffer.clearRetainingCapacity();
 
     return new.*;
 }
@@ -200,8 +206,14 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
     const arena = cache.arena.allocator();
 
     const scale = font.scale(font_size);
-    defer cache.buffer.clearRetainingCapacity();
-    const bitmap = try font.ttf.glyphBitmap(global.gpa, &cache.buffer, @fromBackingInt(index), scale, scale);
+    var buffer: std.ArrayList(u8) = .empty;
+    const bitmap = try font.ttf.glyphBitmap(
+        global.tarena(),
+        &buffer,
+        @fromBackingInt(index),
+        scale,
+        scale,
+    );
 
     var region: Atlas.Region = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
     var rotate = false;
@@ -211,12 +223,11 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
         rotate = bitmap.width != region.width;
 
         const len = @as(usize, bitmap.width) * bitmap.height;
-        var pixels = cache.buffer.items[0..len];
+        var pixels = buffer.items[0..len];
 
         if (rotate) {
-            try cache.buffer.ensureUnusedCapacity(global.gpa, len);
-            const src = cache.buffer.items[0..len];
-            pixels = cache.buffer.addManyAsSliceAssumeCapacity(len);
+            const src = buffer.items[0..len];
+            pixels = buffer.addManyAsSliceAssumeCapacity(len);
 
             for (0..bitmap.height) |y| {
                 for (0..bitmap.width) |x| {
@@ -283,7 +294,7 @@ const Font = struct {
     glyphs: HashTable(Glyph.Key, Glyph, Glyph.Context),
     metrics: Metrics,
 
-    pub fn init(self: *Font, data: *Data, index: u32, tag: Tag, arena: Allocator, gpa: Allocator) !void {
+    pub fn init(self: *Font, data: *Data, index: u32, tag: Tag, arena: Allocator) !void {
         self.* = .{
             .index = index,
             .tag = tag,
@@ -313,8 +324,8 @@ const Font = struct {
         )) {
             kb.KBTS_LOAD_FONT_ERROR_NONE => {},
             kb.KBTS_LOAD_FONT_ERROR_NEED_TO_CREATE_BLOB => {
-                const scratch = try gpa.alignedAlloc(u8, .@"16", @intCast(scratch_size));
-                defer gpa.free(scratch);
+                const scratch = try global.tarena().alignedAlloc(u8, .@"16", @intCast(scratch_size));
+
                 const output = try arena.alignedAlloc(u8, .@"16", @intCast(output_size));
                 if (kb.kbts_PlaceBlob(&self.kbf, &state, scratch.ptr, output.ptr) != kb.KBTS_LOAD_FONT_ERROR_NONE) return;
             },
@@ -507,6 +518,11 @@ const Piece = struct {
     advance_y: f32,
     ascent: f32,
     descent: f32,
+};
+
+const PieceNode = struct {
+    next: ?*PieceNode = null,
+    piece: Piece,
 };
 
 pub const Run = struct {

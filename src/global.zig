@@ -1,76 +1,75 @@
 const std = @import("std");
+const atomic = std.atomic;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const Io = std.Io;
-const debug = std.debug;
 const builtin = @import("builtin");
 
 pub var cpu_count: usize = 2;
 pub var gpa: Allocator = if (builtin.is_test) testing.allocator else undefined;
 pub var io: Io = if (builtin.is_test) testing.io else undefined;
 
-threadlocal var temp_arena: ?ArenaAllocator = null;
+pub var temp_storage: TempStorage = if (builtin.is_test) .@"test" else undefined;
 
 pub fn init(__gpa: Allocator, __io: Io) !void {
     gpa = __gpa;
     io = __io;
     cpu_count = try std.Thread.getCpuCount();
+    temp_storage = .{ .arena = .init(__gpa) };
 }
 
-pub fn logFn(
-    comptime level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    var buffer: [64]u8 = undefined;
-    const stderr = debug.lockStderr(&buffer);
-    defer debug.unlockStderr();
+pub fn deinit() void {
+    var curr = temp_storage.arenas.load(.monotonic);
 
-    var terminal = stderr.terminal();
-    terminal.mode = .escape_codes;
-
-    return logFileTerminal(level, scope, format, args, terminal) catch {};
-}
-
-pub fn temp() Allocator {
-    if (temp_arena) |arena| return arena.allocator();
-
-    temp_arena = .init(gpa);
-
-    return temp_arena orelse unreachable;
-}
-
-pub fn resetTemp() void {
-    if (temp_arena) |*arena| {
-        _ = arena.reset(.retain_capacity);
+    while (curr) |temp| : (curr = temp.next) {
+        temp.arena.deinit();
     }
+
+    temp_storage.arena.deinit();
 }
 
-pub fn logFileTerminal(
-    comptime level: std.log.Level,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-    t: std.Io.Terminal,
-) std.Io.Writer.Error!void {
-    t.setColor(.dim) catch {};
-    if (scope != .default) try t.writer.print("@{t} ", .{scope});
-    t.setColor(.reset) catch {};
+pub fn tarena() Allocator {
+    if (TempArena.local) |temp| return temp.arena.allocator();
 
-    t.setColor(switch (level) {
-        .err => .red,
-        .warn => .yellow,
-        .info => .green,
-        .debug => .magenta,
-    }) catch {};
+    const arena = temp_storage.arena.allocator();
 
-    try t.writer.writeAll("◍ ");
+    const temp = arena.create(TempArena) catch @panic("OOM");
 
-    t.setColor(.reset) catch {};
+    temp.* = .{ .arena = .init(gpa) };
 
-    try t.writer.writeAll(".──. ");
+    var head = temp_storage.arenas.load(.monotonic);
 
-    try t.writer.print(format ++ "\n", args);
+    while (true) {
+        temp.next = head;
+        head = temp_storage.arenas.cmpxchgWeak(
+            head,
+            temp,
+            .release,
+            .monotonic,
+        ) orelse break;
+    }
+
+    return temp.arena.allocator();
 }
+
+pub fn tarenaReset() void {
+    if (TempArena.local) |temp| _ = temp.arena.reset(.retain_capacity);
+}
+
+const TempStorage = struct {
+    pub const @"test": TempStorage = .{
+        .arena = .init(testing.allocator),
+    };
+
+    arena: ArenaAllocator,
+    arenas: atomic.Value(?*TempArena) = .init(null),
+};
+
+const TempArena = struct {
+    next: ?*TempArena = null,
+
+    arena: ArenaAllocator,
+
+    threadlocal var local: ?*TempArena = null;
+};

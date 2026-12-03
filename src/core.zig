@@ -182,7 +182,7 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
         }
     }
 
-    global.resetTemp();
+    global.tarenaReset();
 
     return true;
 }

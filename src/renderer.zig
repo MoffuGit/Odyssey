@@ -22,6 +22,7 @@ const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Metal = @import("render/metal.zig");
 const win = @import("window.zig");
 const Window = win.Window;
+const global = @import("global.zig");
 
 pub const Renderer = renderer: {
     if (!builtin.is_test) break :renderer Metal;
@@ -102,10 +103,10 @@ pub const Handle = struct {
     swap_chain: SwapChain,
     context: Renderer.Context,
 
-    pub fn init(self: *@This(), window: *Window, gpa: Allocator, io: Io) !void {
+    pub fn init(self: *@This(), window: *Window) !void {
         self.* = .{ .swap_chain = undefined, .context = undefined };
 
-        try self.swap_chain.init(gpa, io);
+        try self.swap_chain.init();
         errdefer self.swap_chain.deinit();
 
         try self.context.init(&renderer, window);
@@ -129,36 +130,32 @@ pub const Handle = struct {
 };
 
 pub const SwapChain = struct {
-    io: Io,
     buffer: [BufferCount]FrameState,
     index: std.math.IntFittingRange(0, BufferCount) = 0,
     semaphore: std.Io.Semaphore = .{ .permits = BufferCount },
 
-    pub fn init(self: *@This(), gpa: Allocator, io: Io) !void {
-        self.* = .{
-            .io = io,
-            .buffer = undefined,
-        };
+    pub fn init(self: *@This()) !void {
+        self.* = .{ .buffer = undefined };
 
         for (&self.buffer) |*frame_state| {
-            try frame_state.init(gpa);
+            try frame_state.init(global.gpa);
         }
     }
 
     pub fn deinit(self: *@This()) void {
-        for (0..BufferCount) |_| self.semaphore.waitUncancelable(self.io);
+        for (0..BufferCount) |_| self.semaphore.waitUncancelable(global.io);
         for (&self.buffer) |*frame_state| frame_state.deinit();
     }
 
     pub fn nextFrame(self: *@This()) *FrameState {
-        self.semaphore.waitUncancelable(self.io);
+        self.semaphore.waitUncancelable(global.io);
         errdefer self.semaphore.post();
         self.index = (self.index + 1) % BufferCount;
         return &self.buffer[self.index];
     }
 
     pub fn releaseFrame(self: *@This()) void {
-        self.semaphore.post(self.io);
+        self.semaphore.post(global.io);
     }
 };
 

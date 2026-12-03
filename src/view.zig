@@ -21,6 +21,7 @@ const font = @import("font.zig");
 const rng2 = @import("math.zig").rng2;
 const win = @import("window.zig");
 const Window = win.Window;
+const global = @import("global.zig");
 
 const log = std.log.scoped(.view);
 
@@ -46,7 +47,7 @@ pub const View = struct {
     animation_cache: HashTable(u64, Cached, Animation.Context),
     animations: DoublyLinkedList(Animation),
 
-    pub fn init(self: *View, gpa: Allocator) !void {
+    pub fn init(self: *View) !void {
         self.* = .{
             .dt = 0,
             .active = null,
@@ -55,14 +56,14 @@ pub const View = struct {
             .mouse = @splat(0.0),
             .block_cache = undefined,
             .animation_cache = undefined,
-            .arena = .init(gpa),
+            .arena = .init(global.gpa),
             .root = null,
             .block_count = 0,
             .frame = 0,
-            .frame_arenas = .{ .init(gpa), .init(gpa) },
+            .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
             .stacks = .empty,
             .pop_flags = 0,
-            .chunks = .init(gpa),
+            .chunks = .init(global.gpa),
             .animations = .empty,
         };
 
@@ -477,7 +478,7 @@ pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
     const required = std.fmt.count(format, args);
     const buffer = frame_arena.alloc(u8, required) catch @panic("OOM");
 
-    return std.fmt.bufPrint(buffer, format, args) catch unreachable;
+    return mem.print(buffer, format, args) catch unreachable;
 }
 
 pub fn blk(options: Block.Options) *Block {

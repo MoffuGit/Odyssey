@@ -134,7 +134,6 @@ pub const Status = enum {
 };
 
 pub const Snapshot = struct {
-    arena: heap.ArenaAllocator,
     chunks: ChunkAllocator,
 
     entries: Entries,
@@ -149,7 +148,6 @@ pub const Snapshot = struct {
         abs_path: []const u8,
     ) !void {
         self.* = .{
-            .arena = .init(global.gpa),
             .chunks = .init(global.gpa),
             .abs_root = undefined,
             .root_name = undefined,
@@ -157,13 +155,13 @@ pub const Snapshot = struct {
             .next_entry_id = .init(0),
         };
 
-        const arena = self.arena.allocator();
-        errdefer self.arena.deinit();
+        const chunks = self.chunks.allocator();
+        errdefer self.chunks.deinit();
 
-        self.abs_root = try arena.dupe(u8, abs_path);
-        self.root_name = try arena.dupe(u8, std.fs.path.basename(self.abs_root));
+        self.abs_root = try chunks.dupe(u8, abs_path);
+        self.root_name = try chunks.dupe(u8, std.fs.path.basename(self.abs_root));
 
-        try self.entries.init(self.chunks.allocator());
+        try self.entries.init(chunks);
     }
 
     pub fn insert(self: *Snapshot, path: ChunkedPath, meta: Meta) void {
@@ -176,27 +174,25 @@ pub const Snapshot = struct {
 
     pub fn clone(self: *const Snapshot) !Snapshot {
         var copy: Snapshot = .{
-            .arena = .init(global.gpa),
             .chunks = .init(global.gpa),
             .entries = undefined,
             .abs_root = undefined,
             .root_name = undefined,
             .next_entry_id = .init(self.next_entry_id.load(.monotonic)),
         };
+
+        const chunks = copy.chunks.allocator();
         errdefer copy.chunks.deinit();
-        errdefer copy.arena.deinit();
-        const arena = copy.arena.allocator();
 
-        copy.abs_root = try arena.dupe(u8, self.abs_root);
-        copy.root_name = try arena.dupe(u8, self.root_name);
+        copy.abs_root = try chunks.dupe(u8, self.abs_root);
+        copy.root_name = try chunks.dupe(u8, self.root_name);
 
-        copy.entries = try self.entries.clone(copy.chunks.allocator());
+        copy.entries = try self.entries.clone(chunks);
 
         return copy;
     }
 
     pub fn deinit(self: *Snapshot) void {
-        self.arena.deinit();
         self.chunks.deinit();
     }
 
