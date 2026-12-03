@@ -1,9 +1,17 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const Io = std.Io;
 const debug = std.debug;
+const builtin = @import("builtin");
 
 pub var cpu_count: usize = 2;
+pub var gpa: Allocator = if (builtin.is_test) testing.allocator else undefined;
+pub var io: Io = if (builtin.is_test) testing.io else undefined;
 
-pub fn init() !void {
+pub fn init(__gpa: Allocator, __io: Io) !void {
+    gpa = __gpa;
+    io = __io;
     cpu_count = try std.Thread.getCpuCount();
 }
 

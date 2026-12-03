@@ -24,6 +24,7 @@ const HashTable = datastruct.HashTable;
 const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
+const global = @import("global.zig");
 const scheduler = @import("scheduler.zig");
 const Task = scheduler.Task;
 
@@ -34,8 +35,6 @@ const log = std.log.scoped(.scanner);
 pub var scanner: Scanner = undefined;
 
 const Scanner = struct {
-    io: Io,
-    gpa: Allocator,
     arena: heap.ArenaAllocator,
     chunks: ChunkAllocator,
 
@@ -44,12 +43,10 @@ const Scanner = struct {
     waker_c: async.Completion,
 };
 
-pub fn init(gpa: Allocator, io: Io) !void {
+pub fn init() !void {
     scanner = .{
-        .io = io,
-        .gpa = gpa,
-        .arena = .init(gpa),
-        .chunks = .init(gpa),
+        .arena = .init(global.gpa),
+        .chunks = .init(global.gpa),
         .worktrees = undefined,
         .waker = undefined,
         .waker_c = .noop,
@@ -95,12 +92,13 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
             continue;
         }
 
-        worktree.mutex.lockUncancelable(scanner.io);
-        defer worktree.mutex.unlock(scanner.io);
+        worktree.mutex.lockUncancelable(global.io);
+        defer worktree.mutex.unlock(global.io);
 
         if (worktree.generation == worktree.last_generation) continue;
 
-        const snapshot = worktree.snapshot.clone(scanner.gpa) catch continue;
+        const snapshot = worktree.snapshot.clone() catch continue;
+
         worktree.last_generation = worktree.generation;
         core.pushEvt(.{ .worktree = .{
             .key = worktree.key,
@@ -149,11 +147,10 @@ pub const Snapshot = struct {
     pub fn init(
         self: *Snapshot,
         abs_path: []const u8,
-        gpa: Allocator,
     ) !void {
         self.* = .{
-            .arena = .init(gpa),
-            .chunks = .init(gpa),
+            .arena = .init(global.gpa),
+            .chunks = .init(global.gpa),
             .abs_root = undefined,
             .root_name = undefined,
             .entries = undefined,
@@ -177,10 +174,10 @@ pub const Snapshot = struct {
         }) catch @panic("Snapshot Nodes Overflow");
     }
 
-    pub fn clone(self: *const Snapshot, gpa: Allocator) !Snapshot {
+    pub fn clone(self: *const Snapshot) !Snapshot {
         var copy: Snapshot = .{
-            .arena = .init(gpa),
-            .chunks = .init(gpa),
+            .arena = .init(global.gpa),
+            .chunks = .init(global.gpa),
             .entries = undefined,
             .abs_root = undefined,
             .root_name = undefined,
@@ -250,26 +247,23 @@ const Worktree = struct {
     stopped: atomic.Value(bool),
 
     fn init(self: *Worktree, key: Key, abs_path: []const u8) !void {
-        const gpa = scanner.gpa;
-        const io = scanner.io;
-
         self.* = .{
             .last_generation = 0,
             .key = key,
-            .arena = .init(gpa),
-            .chunks = .initThreadSafe(gpa, io),
+            .arena = .init(global.gpa),
+            .chunks = .initThreadSafe(global.gpa, global.io),
             .mutex = .init,
             .snapshot = undefined,
             .status = .scanning,
             .generation = 0,
-            .last_update = .init(Timestamp.now(io, .real).toMilliseconds()),
+            .last_update = .init(Timestamp.now(global.io, .real).toMilliseconds()),
             .task_count = .init(0),
             .stopped = .init(false),
         };
         errdefer self.arena.deinit();
         errdefer self.chunks.deinit();
 
-        try self.snapshot.init(abs_path, gpa);
+        try self.snapshot.init(abs_path);
         errdefer self.snapshot.deinit();
 
         const chunks = self.chunks.threadSafeAllocator();
@@ -299,8 +293,8 @@ const Worktree = struct {
     }
 
     fn publish(self: *Worktree, status: Status) void {
-        self.mutex.lockUncancelable(scanner.io);
-        defer self.mutex.unlock(scanner.io);
+        self.mutex.lockUncancelable(global.io);
+        defer self.mutex.unlock(global.io);
 
         self.status = status;
         self.generation += 1;
@@ -324,7 +318,7 @@ const Worktree = struct {
         if (last_task) {
             self.publish(.idle);
         } else {
-            const now = Timestamp.now(scanner.io, .real).toMilliseconds();
+            const now = Timestamp.now(global.io, .real).toMilliseconds();
             const last = self.last_update.load(.acquire);
 
             if (now - last >= UPDATE_INTERVAL_IN_MS) {
@@ -339,7 +333,7 @@ const Worktree = struct {
     }
 
     fn initialScan(self: *Worktree) !void {
-        const io = scanner.io;
+        const io = global.io;
         const chunks = self.chunks.threadSafeAllocator();
 
         const stat = try Io.Dir.statFile(
@@ -392,14 +386,14 @@ const Worktree = struct {
     }
 
     fn scanDir(self: *Worktree, dir_path: ChunkedPath, shared_fd: ?*SharedFd, ignore: ?*const IgnoreNode) !void {
-        const io = scanner.io;
+        const io = global.io;
         const chunks = self.chunks.threadSafeAllocator();
         const arena = self.arena.allocator();
         var buffer: [64 * 1024]u8 = undefined;
         var tasks: SinglyLinkedList(Task) = .empty;
         var count: u32 = 0;
 
-        defer if (shared_fd) |fd| fd.release(chunks, io);
+        defer if (shared_fd) |fd| fd.release(chunks);
 
         const dir = bkl: {
             if (shared_fd) |fd| {
@@ -524,7 +518,7 @@ const Worktree = struct {
                 task.kind.scan_dir.shared_fd = shared;
 
                 self.pushTask(task) catch {
-                    shared.release(chunks, io);
+                    shared.release(chunks);
                     chunks.destroy(task);
                 };
             }
@@ -555,7 +549,7 @@ fn taskCallback(task: *Task) void {
 
     if (worktree.stopped.load(.acquire)) {
         if (t.kind == .scan_dir) if (t.kind.scan_dir.shared_fd) |fd| {
-            fd.release(worktree.chunks.threadSafeAllocator(), scanner.io);
+            fd.release(worktree.chunks.threadSafeAllocator());
         };
         return;
     }
@@ -609,12 +603,12 @@ const SharedFd = struct {
     dir: Io.Dir,
     refs: atomic.Value(u32),
 
-    fn release(self: *SharedFd, alloc: Allocator, io: Io) void {
+    fn release(self: *SharedFd, alloc: Allocator) void {
         const prev = self.refs.fetchSub(1, .acq_rel);
 
         assert(prev != 0);
         if (prev == 1) {
-            self.dir.close(io);
+            self.dir.close(global.io);
             alloc.destroy(self);
         }
     }

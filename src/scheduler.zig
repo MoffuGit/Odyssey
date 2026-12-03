@@ -26,21 +26,19 @@ const Scheduler = struct {
     cond: Io.Condition,
     closed: atomic.Value(bool),
     group: Io.Group,
-    io: Io,
     queue: Queue,
 };
 
-pub fn init(gpa: Allocator, io: Io) !void {
+pub fn init() !void {
     scheduler = .{
         .queued = .init(0),
         .queue = .{},
         .workers = .init(null),
         .closed = .init(false),
-        .arena = .init(gpa),
+        .arena = .init(global.gpa),
         .mutex = .init,
         .group = .init,
         .cond = .init,
-        .io = io,
     };
 
     const arena = scheduler.arena.allocator();
@@ -49,7 +47,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
     const workers = try arena.alloc(Worker, global.cpu_count);
 
     for (workers) |*worker| {
-        try scheduler.group.concurrent(io, Worker.run, .{worker});
+        try scheduler.group.concurrent(global.io, Worker.run, .{worker});
     }
 }
 
@@ -57,7 +55,7 @@ pub fn deinit() void {
     scheduler.closed.store(true, .release);
     wakeAll();
 
-    scheduler.group.await(scheduler.io) catch |err| {
+    scheduler.group.await(global.io) catch |err| {
         log.err("Scheduler err={}", .{err});
     };
 
@@ -70,15 +68,15 @@ pub fn taskAdded() void {
 }
 
 pub fn wakeAll() void {
-    scheduler.mutex.lock(scheduler.io) catch unreachable;
-    defer scheduler.mutex.unlock(scheduler.io);
-    scheduler.cond.broadcast(scheduler.io);
+    scheduler.mutex.lock(global.io) catch unreachable;
+    defer scheduler.mutex.unlock(global.io);
+    scheduler.cond.broadcast(global.io);
 }
 
 pub fn wakeOne() void {
-    scheduler.mutex.lock(scheduler.io) catch unreachable;
-    defer scheduler.mutex.unlock(scheduler.io);
-    scheduler.cond.signal(scheduler.io);
+    scheduler.mutex.lock(global.io) catch unreachable;
+    defer scheduler.mutex.unlock(global.io);
+    scheduler.cond.signal(global.io);
 }
 
 pub fn push(task: *Task) !void {
@@ -146,10 +144,10 @@ const Worker = struct {
 
             if (scheduler.closed.load(.acquire)) return error.Canceled;
 
-            scheduler.mutex.lock(scheduler.io) catch unreachable;
-            defer scheduler.mutex.unlock(scheduler.io);
+            scheduler.mutex.lock(global.io) catch unreachable;
+            defer scheduler.mutex.unlock(global.io);
             while (scheduler.queued.load(.acquire) == 0 and !scheduler.closed.load(.acquire)) {
-                scheduler.cond.wait(scheduler.io, &scheduler.mutex) catch unreachable;
+                scheduler.cond.wait(global.io, &scheduler.mutex) catch unreachable;
             }
         }
     }
@@ -164,8 +162,8 @@ const Queue = struct {
     tasks: SinglyLinkedList(Task) = .empty,
 
     pub fn pop(self: *@This()) ?*Task {
-        self.mutex.lock(scheduler.io) catch unreachable;
-        defer self.mutex.unlock(scheduler.io);
+        self.mutex.lock(global.io) catch unreachable;
+        defer self.mutex.unlock(global.io);
 
         return self.tasks.pop();
     }
@@ -173,8 +171,8 @@ const Queue = struct {
     pub fn push(self: *@This(), task: *Task) void {
         asserts(task.next == null);
 
-        self.mutex.lock(scheduler.io) catch unreachable;
-        defer self.mutex.unlock(scheduler.io);
+        self.mutex.lock(global.io) catch unreachable;
+        defer self.mutex.unlock(global.io);
 
         return self.tasks.append(task);
     }
@@ -193,10 +191,7 @@ pub const Task = struct {
 };
 
 test "Scheduler" {
-    const io = testing.io;
-    const gpa = testing.allocator;
-
-    try init(gpa, io);
+    try init();
 
     const TestTask = struct {
         const Self = @This();

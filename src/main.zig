@@ -25,15 +25,15 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
-    try global.init();
+    try global.init(gpa, io);
 
-    try async.init(io);
+    try async.init();
     defer async.deinit();
 
-    try core.init(gpa, io);
+    try core.init();
     defer core.deinit();
 
-    try scheduler.init(gpa, io);
+    try scheduler.init();
     defer scheduler.deinit();
 
     try renderer.init();

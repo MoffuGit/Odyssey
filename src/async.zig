@@ -21,12 +21,13 @@ const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Mpsc = datastruct.Mpsc;
 const scheduler = @import("scheduler.zig");
 const Task = scheduler.Task;
+const global = @import("global.zig");
 
 const log = std.log.scoped(.async);
 
 threadlocal var local: Loop = undefined;
 
-pub fn init(io: Io) !void {
+pub fn init() !void {
     const kq = posix.system.kqueue();
 
     switch (posix.errno(kq)) {
@@ -37,7 +38,6 @@ pub fn init(io: Io) !void {
     local = .{
         .tasks = undefined,
         .wakeup = undefined,
-        .io = io,
         .kq = kq,
         .inflight = 0,
         .stopped = false,
@@ -177,7 +177,6 @@ pub const Loop = struct {
     timers: heap.Intrusive(Timer, void, Timer.less),
     inflight: usize,
     stopped: bool,
-    io: Io,
 
     pub fn done(self: *Loop) bool {
         return self.stopped or (self.submissions.is_empty() and
@@ -862,9 +861,7 @@ pub const Waker = struct {
 };
 
 test "mach port" {
-    const io = testing.io;
-
-    try init(io);
+    try init();
     defer deinit();
 
     const mach_self = posix.system.mach_task_self();
@@ -950,9 +947,7 @@ test "mach port" {
 }
 
 test "cancel mach port" {
-    const io = testing.io;
-
-    try init(io);
+    try init();
     defer deinit();
 
     const mach_self = posix.system.mach_task_self();
@@ -1044,9 +1039,7 @@ test "cancel mach port" {
 }
 
 test "timer completes" {
-    const io = testing.io;
-
-    try init(io);
+    try init();
     defer deinit();
 
     const TimerTest = struct {
@@ -1075,9 +1068,7 @@ test "timer completes" {
 }
 
 test "timer rearms when callback returns true" {
-    const io = testing.io;
-
-    try init(io);
+    try init();
     defer deinit();
 
     const TimerTest = struct {
@@ -1106,9 +1097,7 @@ test "timer rearms when callback returns true" {
 }
 
 test "cancel timer" {
-    const io = testing.io;
-
-    try init(io);
+    try init();
     defer deinit();
 
     const TimerTest = struct {
@@ -1166,23 +1155,20 @@ test "read completion" {
         }
     };
 
-    const io = testing.io;
-    const gpa = testing.allocator;
-
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-
-    try scheduler.init(arena.allocator(), io);
+    try scheduler.init();
     defer scheduler.deinit();
 
-    try init(io);
+    var arena: std.heap.ArenaAllocator = .init(global.gpa);
+    defer arena.deinit();
+
+    try init();
     defer deinit();
 
     var temp = std.testing.tmpDir(.{});
     defer temp.cleanup();
 
-    const file = try temp.dir.createFile(io, "temporal_file", .{ .read = true });
-    try file.writePositionalAll(io, "expected text", 0);
+    const file = try temp.dir.createFile(global.io, "temporal_file", .{ .read = true });
+    try file.writePositionalAll(global.io, "expected text", 0);
 
     var buffer: [1024]u8 = undefined;
     var reader: ReadTest = .{};

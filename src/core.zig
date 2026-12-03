@@ -28,7 +28,6 @@ pub const Core = struct {
     thread_safe_chunks: ChunkAllocator,
     arena: heap.ArenaAllocator,
 
-    io: Io,
     future: Io.Future(void),
 
     wakeup: async.Waker,
@@ -45,15 +44,14 @@ pub const Core = struct {
     worktree_cache: HashTable(Key, WorktreeCache, WorktreeCache.Context),
 };
 
-pub fn init(gpa: Allocator, io: Io) !void {
+pub fn init() !void {
     core = .{
-        .thread_safe_chunks = .initThreadSafe(gpa, io),
-        .chunks = .init(gpa),
-        .arena = .init(gpa),
+        .thread_safe_chunks = .initThreadSafe(global.gpa, global.io),
+        .chunks = .init(global.gpa),
+        .arena = .init(global.gpa),
         .worktree_cache = undefined,
         .frame = 0,
         .messages = undefined,
-        .io = io,
         .wakeup = .noop,
         .wakeup_c = .noop,
         .future = undefined,
@@ -61,7 +59,7 @@ pub fn init(gpa: Allocator, io: Io) !void {
         .root = undefined,
         .commands = .empty,
         .events = undefined,
-        .frame_arena = .init(gpa),
+        .frame_arena = .init(global.gpa),
     };
 
     const arena = core.arena.allocator();
@@ -87,11 +85,11 @@ pub fn init(gpa: Allocator, io: Io) !void {
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
 
-    var future = try core.io.concurrent(run, .{ gpa, &started, &result });
-    started.waitUncancelable(core.io);
+    var future = try global.io.concurrent(run, .{ &started, &result });
+    started.waitUncancelable(global.io);
 
     result catch |err| {
-        future.await(core.io);
+        future.await(global.io);
         return err;
     };
 
@@ -103,7 +101,7 @@ pub fn deinit() void {
 
     core.wakeup.wake() catch {};
 
-    core.future.await(core.io);
+    core.future.await(global.io);
 
     core.wakeup.deinit();
 
@@ -125,28 +123,28 @@ pub fn deinit() void {
     core.thread_safe_chunks.deinit();
 }
 
-fn run(gpa: Allocator, started: *Io.Event, result: *anyerror!void) void {
-    async.init(core.io) catch |err| {
+fn run(started: *Io.Event, result: *anyerror!void) void {
+    async.init() catch |err| {
         result.* = err;
-        started.set(core.io);
+        started.set(global.io);
         return;
     };
     defer async.deinit();
 
-    scanner.init(gpa, core.io) catch |err| {
+    scanner.init() catch |err| {
         result.* = err;
-        started.set(core.io);
+        started.set(global.io);
         return;
     };
     defer scanner.deinit();
 
     listen() catch |err| {
         result.* = err;
-        started.set(core.io);
+        started.set(global.io);
         return;
     };
 
-    started.set(core.io);
+    started.set(global.io);
 
     async.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
@@ -389,13 +387,10 @@ pub const WorktreeCache = struct {
 test "Worktree" {
     const chromium_path = @import("test_options").chromium_path;
 
-    const gpa = testing.allocator;
-    const io = testing.io;
-
-    try init(gpa, io);
+    try init();
     defer deinit();
 
-    try scheduler.init(gpa, io);
+    try scheduler.init();
     defer scheduler.deinit();
 
     try pushCmd(.{ .open_worktree = chromium_path });
@@ -406,7 +401,7 @@ test "Worktree" {
     const cached = while (true) {
         try flush();
         if (worktree(key)) |cached| break cached;
-        try io.sleep(.fromMilliseconds(1), .awake);
+        try global.io.sleep(.fromMilliseconds(1), .awake);
     };
     try testing.expectEqualStrings(chromium_path, cached.snapshot.abs_root);
 
@@ -421,17 +416,17 @@ test "benchmark: Worktree initial scan" {
 
     if (Bench.mode == .smoke) return;
 
-    try global.init();
-
     const gpa = std.heap.c_allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
 
-    try init(gpa, io);
+    try global.init(gpa, io);
+
+    try init();
     defer deinit();
 
-    try scheduler.init(gpa, io);
+    try scheduler.init();
     defer scheduler.deinit();
 
     var bench: Bench = .init();
