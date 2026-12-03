@@ -15,6 +15,7 @@ const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Atlas = datastruct.Atlas;
 const HashTable = datastruct.HashTable;
 const embedded = @import("embedded.zig");
+const global = @import("global.zig");
 
 const log = std.log.scoped(.font_cache);
 
@@ -22,7 +23,6 @@ pub var cache: Cache = undefined;
 
 const Cache = struct {
     arena: ArenaAllocator,
-    gpa: Allocator,
     data: HashTable(u64, Data, Data.Context),
     fonts: HashTable(u64, Font, Font.Context),
     collections: HashTable(u64, Collection, Collection.Context),
@@ -32,12 +32,11 @@ const Cache = struct {
     piece_buffer: std.ArrayList(Piece),
 };
 
-pub fn init(gpa: Allocator) !void {
+pub fn init() !void {
     cache = .{
         .atlas_gen = 0,
         .piece_buffer = .empty,
-        .gpa = gpa,
-        .arena = .init(gpa),
+        .arena = .init(global.gpa),
         .data = undefined,
         .fonts = undefined,
         .atlas = undefined,
@@ -48,7 +47,7 @@ pub fn init(gpa: Allocator) !void {
     const arena = cache.arena.allocator();
     errdefer cache.arena.deinit();
 
-    try cache.atlas.init(1024, 1024, gpa);
+    try cache.atlas.init(1024, 1024, global.gpa);
     errdefer cache.atlas.deinit();
 
     try cache.data.init(1028, .{}, arena);
@@ -59,8 +58,8 @@ pub fn init(gpa: Allocator) !void {
 pub fn deinit() void {
     cache.atlas.deinit();
     cache.arena.deinit();
-    cache.buffer.deinit(cache.gpa);
-    cache.piece_buffer.deinit(cache.gpa);
+    cache.buffer.deinit(global.gpa);
+    cache.piece_buffer.deinit(global.gpa);
 }
 
 pub fn fromPath(abs_path: []const u8, index: u32, io: Io) !Tag {
@@ -118,7 +117,7 @@ pub fn addFont(data: *Data, index: u32, tag: Tag) !void {
 
     const font = try arena.create(Font);
 
-    try font.init(data, index, tag, arena, cache.gpa);
+    try font.init(data, index, tag, arena, global.gpa);
     cache.fonts.insert(tag.font_hash, font);
 }
 
@@ -176,7 +175,7 @@ pub fn run(key: u64, str: []const u8) !Run {
                 .descent = font.metrics.descent,
             };
 
-            try cache.piece_buffer.append(cache.gpa, piece);
+            try cache.piece_buffer.append(global.gpa, piece);
         }
     }
 
@@ -202,7 +201,7 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
 
     const scale = font.scale(font_size);
     defer cache.buffer.clearRetainingCapacity();
-    const bitmap = try font.ttf.glyphBitmap(cache.gpa, &cache.buffer, @fromBackingInt(index), scale, scale);
+    const bitmap = try font.ttf.glyphBitmap(global.gpa, &cache.buffer, @fromBackingInt(index), scale, scale);
 
     var region: Atlas.Region = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
     var rotate = false;
@@ -215,7 +214,7 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
         var pixels = cache.buffer.items[0..len];
 
         if (rotate) {
-            try cache.buffer.ensureUnusedCapacity(cache.gpa, len);
+            try cache.buffer.ensureUnusedCapacity(global.gpa, len);
             const src = cache.buffer.items[0..len];
             pixels = cache.buffer.addManyAsSliceAssumeCapacity(len);
 

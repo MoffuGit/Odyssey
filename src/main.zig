@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
     try renderer.init();
     defer renderer.deinit();
 
-    try font.init(gpa);
+    try font.init();
     defer font.deinit();
 
     try win.init("Odyssey", 0);
