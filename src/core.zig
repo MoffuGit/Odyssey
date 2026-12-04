@@ -98,7 +98,7 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    pushMsg(.stop) catch unreachable;
+    pushMessage(.stop) catch unreachable;
 
     core.wakeup.wake() catch {};
 
@@ -204,7 +204,7 @@ pub fn flush() !void {
         switch (cmd.params) {
             .open_worktree => |path| {
                 const key = insert(core.root, .worktree);
-                try pushMsg(.{ .open_worktree = .{ .key = key, .abs_path = path } });
+                try pushMessage(.{ .open_worktree = .{ .key = key, .abs_path = path } });
             },
             .close_worktree => |key| {
                 const entity = core.entities.get(key) orelse continue;
@@ -213,7 +213,7 @@ pub fn flush() !void {
 
                 remove(entity);
 
-                try pushMsg(.{ .close_worktree = key });
+                try pushMessage(.{ .close_worktree = key });
             },
         }
     }
@@ -228,7 +228,7 @@ pub fn worktree(key: Key) ?*const WorktreeCache {
     return core.worktree_cache.get(key);
 }
 
-pub fn pushMsg(msg: Message) !void {
+pub fn pushMessage(msg: Message) !void {
     const chunks = core.thread_safe_chunks.threadSafeAllocator();
 
     const dupe: Message = switch (msg) {
@@ -244,7 +244,7 @@ pub fn pushMsg(msg: Message) !void {
     core.messages.push(dupe);
 }
 
-pub fn pushCmd(params: Params) !void {
+pub fn pushCommand(params: Params) !void {
     const arena = core.frame_arena.allocator();
     const cmd = try arena.create(Command);
 
@@ -257,7 +257,7 @@ pub fn pushCmd(params: Params) !void {
     core.commands.append(cmd);
 }
 
-pub fn pushEvt(evt: Event) void {
+pub fn pushEvent(evt: Event) void {
     return core.events.push(evt);
 }
 
@@ -385,7 +385,7 @@ test "benchmark: Worktree initial scan" {
     for (0..durations.len) |idx| {
         bench.start(io);
 
-        try pushCmd(.{ .open_worktree = chromium_path });
+        try pushCommand(.{ .open_worktree = chromium_path });
         try flush();
 
         const key = childFromKind(core.root, .worktree).?.key;
@@ -399,7 +399,7 @@ test "benchmark: Worktree initial scan" {
 
         durations[idx] = bench.stop(io);
 
-        try pushCmd(.{ .close_worktree = key });
+        try pushCommand(.{ .close_worktree = key });
         try flush();
     }
 

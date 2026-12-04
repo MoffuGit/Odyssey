@@ -89,9 +89,13 @@ pub fn display() !void {
 
         switch (evt.data) {
             .window_update => |update| {
-                if (update.type == .window_close) try pushCmd(.{ .close_window = window_state.cfg_id });
+                if (update.type == .window_close) {
+                    try pushCommand(.{ .close_window = window_state.cfg_id });
+                }
             },
-            .mouse_button => |data| window_state.view.pushEvent(.{ .mouse_button = data }),
+            .mouse_button => |data| {
+                try window_state.view.pushEvent(.{ .mouse_button = data });
+            },
             else => {},
         }
     }
@@ -177,154 +181,13 @@ pub fn render() !void {
         const cfg_window = property_node.property;
         const window_state = windowStateFromCfg(cfg_window.id) catch continue;
 
-        {
-            view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
-            defer view.end();
-
-            view.background(.{ 1.0, 0.0, 0.0, 1.0 });
-            view.height(.grow);
-            view.spacer(.{ .fixed = 100 }, 0.0);
-
-            {
-                view.shrink(1.0);
-                view.background(.{ 0.0118, 0.00784, 0.00784, 1.0 });
-                view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
-                view.textAlign(.right);
-
-                view.pushAttr(.{ .parent = view.blk(.{}) });
-                view.spacer(.grow, 1.0);
-
-                defer {
-                    view.spacer(.grow, 1.0);
-                    view.popAttr(.parent);
-                }
-
-                view.col();
-
-                view.pushAttr(.{ .parent = view.blk(.{}) });
-                view.spacer(.grow, 1.0);
-
-                defer {
-                    view.spacer(.grow, 1.0);
-                    view.popAttr(.parent);
-                }
-
-                view.size(.{ .text = 100.0 });
-                view.rounded(12.0);
-                view.background(.{ 1.0, 0.647, 0.0, 1.0 });
-                view.border(2, .{ 1.0, 0.0, 0.0, 1.0 });
-                view.textColor(.{ 1.0, 0.0, 0.0, 1.0 });
-                view.textAlign(.center);
-
-                if (view.button("Hello@@@orange").clicked) {
-                    log.debug("orange got clicked", .{});
-                }
-            }
-
-            view.background(.{ 0.0, 0.0, 1.0, 1.0 });
-            view.height(.grow);
-            view.spacer(.{ .fixed = 100.0 }, 0.0);
-        }
-
-        {
-            const frame = window_state.handle.nextFrame();
-            errdefer window_state.handle.releaseFrame();
-
-            frame.uniforms = .{
-                .viewport_size = try window_state.win.size(),
-            };
-
-            var node = window_state.view.root;
-            while (node) |block| : (node = block.nextPre()) {
-                const rect = block.rect[0] ++ block.rect[1];
-                const flags = block.flags;
-
-                if (flags.background) {
-                    try frame.rect(.{
-                        .position = rect,
-                        .src_position = undefined,
-                        .color_0 = block.color,
-                        .color_1 = block.color,
-                        .color_2 = block.color,
-                        .color_3 = block.color,
-                        .corner_rads = block.radius,
-                    });
-                }
-
-                if (flags.border) {
-                    try frame.rect(.{
-                        .position = rect,
-                        .src_position = undefined,
-                        .color_0 = block.border,
-                        .color_1 = block.border,
-                        .color_2 = block.border,
-                        .color_3 = block.border,
-                        .corner_rads = block.radius,
-                        .style = .{
-                            .border_thickness = block.thickness,
-                        },
-                    });
-                }
-
-                if (block.run) |r| {
-                    const pieces = r.pieces;
-                    const font_size = block.font_size * block.scale;
-                    var cursor_x, var cursor_y = view.textPosition(block);
-
-                    for (pieces) |piece| {
-                        const glyph = font.getGlyph(piece.tag, piece.index, font_size) catch continue;
-
-                        const x: f32 = cursor_x + (piece.offset_x * glyph.scale) + glyph.off_x;
-                        const y: f32 = cursor_y + (piece.offset_y * glyph.scale) + glyph.off_y;
-
-                        const width: f32 = @floatFromInt(glyph.width);
-                        const height: f32 = @floatFromInt(glyph.height);
-
-                        var position: [4]f32 = .{
-                            @floatFromInt(glyph.x),
-                            @floatFromInt(glyph.y),
-                            @floatFromInt(glyph.x),
-                            @floatFromInt(glyph.y),
-                        };
-
-                        if (glyph.rotate) {
-                            position[2] += @floatFromInt(glyph.height);
-                            position[3] += @floatFromInt(glyph.width);
-                        } else {
-                            position[2] += @floatFromInt(glyph.width);
-                            position[3] += @floatFromInt(glyph.height);
-                        }
-
-                        try frame.rect(.{
-                            .position = .{ x, y, x + width, y + height },
-                            .color_0 = block.text_color,
-                            .color_1 = block.text_color,
-                            .color_2 = block.text_color,
-                            .color_3 = block.text_color,
-                            .src_position = position,
-                            .style = .{
-                                .omit_src = 0.0,
-                                .rotate_src = if (glyph.rotate) 1.0 else 0.0,
-                            },
-                        });
-
-                        cursor_x += piece.advance_x * glyph.scale;
-                        cursor_y += piece.advance_y * glyph.scale;
-                    }
-                }
-            }
-
-            if (frame.atlas_generation != font.cache.atlas_gen) {
-                try frame.syncAtlas(&font.cache.atlas);
-            }
-
-            renderer.render(&window_state.handle, frame, window_state.resize);
-        }
+        try renderWindow(window_state);
 
         window_state.last_frame = app.frame;
     }
 
     var win_iter = app.window_states.iterator();
+
     while (win_iter.next()) |window_state| {
         if (window_state.last_frame != app.frame) {
             app.window_states.remove(window_state);
@@ -332,12 +195,166 @@ pub fn render() !void {
             chunks.destroy(window_state);
         }
     }
-    if (app.window_states.len() == 0) app.quit = true;
+
+    if (app.window_states.is_empty()) app.quit = true;
 
     app.frame += 1;
 }
 
-pub fn pushCmd(cmd: Command) !void {
+pub fn renderWindow(window_state: *WindowState) !void {
+    const segments: [2][]const u8 = .{
+        "some",
+        "none",
+    };
+
+    try window_state.view.pushPattern(&segments, @splat(0.0));
+
+    {
+        view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
+        defer view.end();
+
+        view.background(.{ 1.0, 0.0, 0.0, 1.0 });
+        view.height(.grow);
+        view.spacer(.{ .fixed = 100 }, 0.0);
+
+        {
+            view.shrink(1.0);
+            view.background(.{ 0.0118, 0.00784, 0.00784, 1.0 });
+            view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
+            view.textAlign(.right);
+
+            view.pushAttr(.{ .parent = view.blk(.{}) });
+            view.spacer(.grow, 1.0);
+
+            defer {
+                view.spacer(.grow, 1.0);
+                view.popAttr(.parent);
+            }
+
+            view.col();
+
+            view.pushAttr(.{ .parent = view.blk(.{}) });
+            view.spacer(.grow, 1.0);
+
+            defer {
+                view.spacer(.grow, 1.0);
+                view.popAttr(.parent);
+            }
+
+            view.size(.{ .text = 100.0 });
+            view.rounded(12.0);
+            view.background(.{ 1.0, 0.647, 0.0, 1.0 });
+            view.border(2, .{ 1.0, 0.0, 0.0, 1.0 });
+            view.textColor(.{ 1.0, 0.0, 0.0, 1.0 });
+            view.textAlign(.center);
+
+            if (view.button("Hello@@@orange").clicked) {
+                log.debug("orange got clicked", .{});
+            }
+        }
+
+        view.background(.{ 0.0, 0.0, 1.0, 1.0 });
+        view.height(.grow);
+        view.spacer(.{ .fixed = 100.0 }, 0.0);
+    }
+
+    {
+        const frame = window_state.handle.nextFrame();
+        errdefer window_state.handle.releaseFrame();
+
+        frame.uniforms = .{
+            .viewport_size = try window_state.win.size(),
+        };
+
+        var node = window_state.view.root;
+        while (node) |block| : (node = block.nextPre()) {
+            const rect = block.rect[0] ++ block.rect[1];
+            const flags = block.flags;
+
+            if (flags.background) {
+                try frame.rect(.{
+                    .position = rect,
+                    .src_position = undefined,
+                    .color_0 = block.color,
+                    .color_1 = block.color,
+                    .color_2 = block.color,
+                    .color_3 = block.color,
+                    .corner_rads = block.radius,
+                });
+            }
+
+            if (flags.border) {
+                try frame.rect(.{
+                    .position = rect,
+                    .src_position = undefined,
+                    .color_0 = block.border,
+                    .color_1 = block.border,
+                    .color_2 = block.border,
+                    .color_3 = block.border,
+                    .corner_rads = block.radius,
+                    .style = .{
+                        .border_thickness = block.thickness,
+                    },
+                });
+            }
+
+            if (block.run) |r| {
+                const pieces = r.pieces;
+                const font_size = block.font_size * block.scale;
+                var cursor_x, var cursor_y = view.textPosition(block);
+
+                for (pieces) |piece| {
+                    const glyph = font.getGlyph(piece.tag, piece.index, font_size) catch continue;
+
+                    const x: f32 = cursor_x + (piece.offset_x * glyph.scale) + glyph.off_x;
+                    const y: f32 = cursor_y + (piece.offset_y * glyph.scale) + glyph.off_y;
+
+                    const width: f32 = @floatFromInt(glyph.width);
+                    const height: f32 = @floatFromInt(glyph.height);
+
+                    var position: [4]f32 = .{
+                        @floatFromInt(glyph.x),
+                        @floatFromInt(glyph.y),
+                        @floatFromInt(glyph.x),
+                        @floatFromInt(glyph.y),
+                    };
+
+                    if (glyph.rotate) {
+                        position[2] += @floatFromInt(glyph.height);
+                        position[3] += @floatFromInt(glyph.width);
+                    } else {
+                        position[2] += @floatFromInt(glyph.width);
+                        position[3] += @floatFromInt(glyph.height);
+                    }
+
+                    try frame.rect(.{
+                        .position = .{ x, y, x + width, y + height },
+                        .color_0 = block.text_color,
+                        .color_1 = block.text_color,
+                        .color_2 = block.text_color,
+                        .color_3 = block.text_color,
+                        .src_position = position,
+                        .style = .{
+                            .omit_src = 0.0,
+                            .rotate_src = if (glyph.rotate) 1.0 else 0.0,
+                        },
+                    });
+
+                    cursor_x += piece.advance_x * glyph.scale;
+                    cursor_y += piece.advance_y * glyph.scale;
+                }
+            }
+        }
+
+        if (frame.atlas_generation != font.cache.atlas_gen) {
+            try frame.syncAtlas(&font.cache.atlas);
+        }
+
+        renderer.render(&window_state.handle, frame, window_state.resize);
+    }
+}
+
+pub fn pushCommand(cmd: Command) !void {
     const arena = app.frame_arena.allocator();
     const node = try arena.create(CommandNode);
     node.* = .{

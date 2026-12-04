@@ -100,7 +100,7 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
 
         worktree.last_generation = worktree.generation;
 
-        core.pushEvt(.{ .worktree = .{
+        core.pushEvent(.{ .worktree = .{
             .key = worktree.key,
             .generation = worktree.generation,
             .status = worktree.status,

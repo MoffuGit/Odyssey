@@ -13,6 +13,7 @@ const Wyhash = std.hash.Wyhash;
 const math = std.math;
 
 const ChunkAllocator = @import("chunk_allocator.zig");
+const SinglyLinkedList = datastruct.SinglyLinkedList;
 const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
@@ -38,6 +39,8 @@ pub const View = struct {
     dt: f32,
     frame_arenas: [2]heap.ArenaAllocator,
 
+    theme: Theme,
+
     stacks: Stacks,
     pop_flags: u64,
     hot: ?u64,
@@ -49,6 +52,7 @@ pub const View = struct {
 
     pub fn init(self: *View) !void {
         self.* = .{
+            .theme = .empty,
             .dt = 0,
             .active = null,
             .hot = null,
@@ -82,14 +86,33 @@ pub const View = struct {
         self.chunks.deinit();
     }
 
-    pub fn pushEvent(self: *View, evt: Event) void {
-        const frame_arena = self.frameArena();
+    pub fn pushEvent(self: *View, evt: Event) !void {
+        const arena = self.frameArena();
 
-        const node = frame_arena.create(EventNode) catch @panic("OOM");
+        const node = try arena.create(EventNode);
 
         node.* = .{ .event = evt };
 
         self.events.append(node);
+    }
+
+    pub fn pushPattern(self: *View, segments: []const []const u8, value: [4]f32) !void {
+        const arena = self.frameArena();
+
+        const pattern = try arena.create(Pattern);
+
+        const dupe = try arena.dupe([]const u8, segments);
+
+        for (0..segments.len) |idx| {
+            dupe[idx] = try arena.dupe(u8, segments[idx]);
+        }
+
+        pattern.* = .{
+            .segments = dupe,
+            .value = value,
+        };
+
+        self.theme.patterns.append(pattern);
     }
 
     fn frameArena(self: *View) Allocator {
@@ -336,6 +359,7 @@ pub fn end() void {
 
     local.frame += 1;
     local.events = .empty;
+    local.theme = .empty;
 
     const frame_index = local.frame % local.frame_arenas.len;
 
@@ -570,6 +594,10 @@ fn flagStack(field: StackField) void {
     local.pop_flags |= stackFlag(field);
 }
 
+fn stackFlag(field: StackField) u64 {
+    return @as(u64, 1) << @backingInt(field);
+}
+
 pub fn shrink(factor: f32) void {
     const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
 
@@ -738,6 +766,21 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
     return animation.current;
 }
 
+const Pattern = struct {
+    next: ?*Pattern = null,
+
+    segments: [][]const u8,
+    value: [4]f32,
+};
+
+const Theme = struct {
+    pub const empty: Theme = .{
+        .patterns = .empty,
+    };
+
+    patterns: SinglyLinkedList(Pattern),
+};
+
 const EventNode = struct {
     next: ?*EventNode = null,
     prev: ?*EventNode = null,
@@ -778,130 +821,8 @@ pub const Attribute = union(enum) {
 };
 
 const Stacks = TaggedLinkedList(Attribute);
-pub const Node = Stacks.Node;
-pub const StackField = Stacks.Field;
-
-fn stackFlag(field: StackField) u64 {
-    return @as(u64, 1) << @backingInt(field);
-}
-
-const Animation = struct {
-    next: ?*Animation = null,
-    prev: ?*Animation = null,
-    cached: Cached = .{},
-
-    initial: f32,
-    target: f32,
-    current: f32,
-
-    epsilon: f32,
-
-    motion: Motion,
-
-    last_frame: u64,
-    key: u64,
-
-    pub fn Options(comptime kind: meta.Tag(Motion)) type {
-        return struct {
-            initial: f32,
-            target: f32,
-            epsilon: f32 = 0.005,
-            reset: bool = false,
-            motion: @FieldType(Motion, @tagName(kind)).Options,
-        };
-    }
-
-    pub const Context = struct {
-        pub fn hash(_: @This(), k: u64) u64 {
-            return k;
-        }
-        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
-            const animation: *Animation = @fieldParentPtr("cached", cached);
-            return k == animation.key;
-        }
-    };
-};
-
-const Motion = union(enum) {
-    spring: Spring,
-};
-
-const Spring = struct {
-    damping: f32,
-    stiffness: f32,
-    mass: f32,
-    velocity: f32,
-    epsilon: f32,
-    critical: f32,
-
-    pub const Options = struct {
-        duration: f32,
-        bounce: f32 = 0.0,
-        mass: f32 = 1.0,
-        epsilon: f32 = 0.01,
-    };
-
-    pub fn init(opts: Options) Spring {
-        const bounce = std.math.clamp(opts.bounce, -1.0, 1.0);
-        const duration = @max(opts.duration, 0.001);
-
-        const stiffness = opts.mass * math.pow(f32, 2.0 * math.pi / duration, 2.0);
-
-        const damping = 4.0 * math.pi * opts.mass * (1.0 - bounce) / duration;
-        const omega = @sqrt(stiffness / opts.mass);
-        const zeta = damping / (2.0 * @sqrt(stiffness * opts.mass));
-
-        const critical = 2.0 / (omega * (@sqrt(1.0 + math.pow(f32, zeta, 2)) + zeta));
-
-        return .{
-            .damping = damping,
-            .stiffness = stiffness,
-            .mass = opts.mass,
-            .velocity = 0.0,
-            .epsilon = opts.epsilon,
-            .critical = critical,
-        };
-    }
-};
-
-const Cached = struct {
-    next: ?*Cached = null,
-    prev: ?*Cached = null,
-};
-
-pub const TextAlign = enum { left, center, right };
-
-pub const Axis = enum(u1) { x = 0, y = 1 };
-
-pub const Sizing = union(enum) {
-    pub const none: Sizing = .{ .fixed = 0 };
-    pub const grow: Sizing = .{ .percent = 1 };
-
-    fit,
-    text: f32,
-    fixed: f32,
-    percent: f32,
-};
-
-pub const Signal = packed struct {
-    const none: @This() = .{
-        .hot = false,
-        .hovered = false,
-        .mouse_over = false,
-        .mouse_pressed = false,
-        .mouse_released = false,
-        .clicked = false,
-        .active = false,
-    };
-
-    hot: bool,
-    active: bool,
-    hovered: bool,
-    mouse_over: bool,
-    mouse_pressed: bool,
-    mouse_released: bool,
-    clicked: bool,
-};
+const StackField = Stacks.Field;
+const Node = Stacks.Node;
 
 pub const Block = struct {
     children: DoublyLinkedList(Block),
@@ -1078,4 +999,122 @@ pub const Block = struct {
     pub fn nextPost(self: *Block) ?*Block {
         return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
     }
+};
+
+const Animation = struct {
+    next: ?*Animation = null,
+    prev: ?*Animation = null,
+    cached: Cached = .{},
+
+    initial: f32,
+    target: f32,
+    current: f32,
+
+    epsilon: f32,
+
+    motion: Motion,
+
+    last_frame: u64,
+    key: u64,
+
+    pub fn Options(comptime kind: meta.Tag(Motion)) type {
+        return struct {
+            initial: f32,
+            target: f32,
+            epsilon: f32 = 0.005,
+            reset: bool = false,
+            motion: @FieldType(Motion, @tagName(kind)).Options,
+        };
+    }
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
+            const animation: *Animation = @fieldParentPtr("cached", cached);
+            return k == animation.key;
+        }
+    };
+};
+
+const Motion = union(enum) {
+    spring: Spring,
+};
+
+const Spring = struct {
+    damping: f32,
+    stiffness: f32,
+    mass: f32,
+    velocity: f32,
+    epsilon: f32,
+    critical: f32,
+
+    pub const Options = struct {
+        duration: f32,
+        bounce: f32 = 0.0,
+        mass: f32 = 1.0,
+        epsilon: f32 = 0.01,
+    };
+
+    pub fn init(opts: Options) Spring {
+        const bounce = std.math.clamp(opts.bounce, -1.0, 1.0);
+        const duration = @max(opts.duration, 0.001);
+
+        const stiffness = opts.mass * math.pow(f32, 2.0 * math.pi / duration, 2.0);
+
+        const damping = 4.0 * math.pi * opts.mass * (1.0 - bounce) / duration;
+        const omega = @sqrt(stiffness / opts.mass);
+        const zeta = damping / (2.0 * @sqrt(stiffness * opts.mass));
+
+        const critical = 2.0 / (omega * (@sqrt(1.0 + math.pow(f32, zeta, 2)) + zeta));
+
+        return .{
+            .damping = damping,
+            .stiffness = stiffness,
+            .mass = opts.mass,
+            .velocity = 0.0,
+            .epsilon = opts.epsilon,
+            .critical = critical,
+        };
+    }
+};
+
+const Cached = struct {
+    next: ?*Cached = null,
+    prev: ?*Cached = null,
+};
+
+pub const TextAlign = enum { left, center, right };
+
+pub const Axis = enum(u1) { x = 0, y = 1 };
+
+pub const Sizing = union(enum) {
+    pub const none: Sizing = .{ .fixed = 0 };
+    pub const grow: Sizing = .{ .percent = 1 };
+
+    fit,
+    text: f32,
+    fixed: f32,
+    percent: f32,
+};
+
+pub const Signal = packed struct {
+    const none: @This() = .{
+        .hot = false,
+        .hovered = false,
+        .mouse_over = false,
+        .mouse_pressed = false,
+        .mouse_released = false,
+        .clicked = false,
+        .active = false,
+    };
+
+    hot: bool,
+    active: bool,
+    hovered: bool,
+    mouse_over: bool,
+    mouse_pressed: bool,
+    mouse_released: bool,
+    clicked: bool,
 };

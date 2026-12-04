@@ -55,7 +55,8 @@ pub fn tarena() Allocator {
 }
 
 pub fn treset() void {
-    if (TempArena.local) |temp| _ = temp.arena.reset(.retain_capacity);
+    const temp = TempArena.local orelse unreachable;
+    _ = temp.arena.reset(.retain_capacity);
 }
 
 const TempStorage = struct {
