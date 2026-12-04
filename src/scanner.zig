@@ -45,8 +45,8 @@ const Scanner = struct {
 
 pub fn init() !void {
     scanner = .{
+        .chunks = .initThreadSafe(global.gpa, global.io),
         .arena = .init(global.gpa),
-        .chunks = .init(global.gpa),
         .worktrees = undefined,
         .waker = undefined,
         .waker_c = .noop,
@@ -79,7 +79,8 @@ pub fn deinit() void {
 
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
     res catch unreachable;
-    const chunks = scanner.chunks.allocator();
+
+    const chunks = scanner.chunks.threadSafeAllocator();
 
     var iter = scanner.worktrees.iterator();
     while (iter.next()) |worktree| {
@@ -112,7 +113,7 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
 }
 
 pub fn open(key: Key, abs_path: []const u8) !void {
-    const chunks = scanner.chunks.allocator();
+    const chunks = scanner.chunks.threadSafeAllocator();
     const worktree = try chunks.create(Worktree);
     errdefer chunks.destroy(worktree);
 
@@ -230,7 +231,6 @@ const Worktree = struct {
     prev: ?*Worktree = null,
 
     arena: heap.ArenaAllocator,
-    chunks: ChunkAllocator,
 
     mutex: Io.Mutex,
     snapshot: Snapshot,
@@ -247,7 +247,6 @@ const Worktree = struct {
             .last_generation = 0,
             .key = key,
             .arena = .init(global.gpa),
-            .chunks = .initThreadSafe(global.gpa, global.io),
             .mutex = .init,
             .snapshot = undefined,
             .status = .scanning,
@@ -257,12 +256,11 @@ const Worktree = struct {
             .stopped = .init(false),
         };
         errdefer self.arena.deinit();
-        errdefer self.chunks.deinit();
 
         try self.snapshot.init(abs_path);
         errdefer self.snapshot.deinit();
 
-        const chunks = self.chunks.threadSafeAllocator();
+        const chunks = scanner.chunks.threadSafeAllocator();
 
         const task = try chunks.create(ScannerTask);
         errdefer chunks.destroy(task);
@@ -281,7 +279,6 @@ const Worktree = struct {
 
         self.snapshot.deinit();
         self.arena.deinit();
-        self.chunks.deinit();
     }
 
     fn stop(self: *Worktree) void {
@@ -308,7 +305,7 @@ const Worktree = struct {
     }
 
     fn taskDone(self: *Worktree, task: *ScannerTask) void {
-        self.chunks.threadSafeAllocator().destroy(task);
+        task.destroy(scanner.chunks.threadSafeAllocator());
 
         const last_task = self.task_count.load(.acquire) == 1;
         if (last_task) {
@@ -330,7 +327,7 @@ const Worktree = struct {
 
     fn initialScan(self: *Worktree) !void {
         const io = global.io;
-        const chunks = self.chunks.threadSafeAllocator();
+        const chunks = scanner.chunks.threadSafeAllocator();
 
         const stat = try Io.Dir.statFile(
             .cwd(),
@@ -339,14 +336,12 @@ const Worktree = struct {
             .{},
         );
 
-        const path: ChunkedPath = .new(self.snapshot.root_name, 0, chunks);
-
         {
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
 
             self.snapshot.insert(
-                path,
+                .new(self.snapshot.root_name, 0, self.snapshot.chunks.allocator()),
                 .{
                     .inode = stat.inode,
                     .size = stat.size,
@@ -364,13 +359,13 @@ const Worktree = struct {
         self.publish(.scanning);
 
         const task = try chunks.create(ScannerTask);
-        errdefer chunks.destroy(task);
+        errdefer task.destroy(chunks);
 
         task.* = .{
             .worktree = self,
             .kind = .{
                 .scan_dir = .{
-                    .path = path,
+                    .path = .new(self.snapshot.root_name, 0, chunks),
                     .shared_fd = null,
                     .ignore = null,
                 },
@@ -383,13 +378,15 @@ const Worktree = struct {
 
     fn scanDir(self: *Worktree, dir_path: ChunkedPath, shared_fd: ?*SharedFd, ignore: ?*const IgnoreNode) !void {
         const io = global.io;
-        const chunks = self.chunks.threadSafeAllocator();
+        const chunks = scanner.chunks.threadSafeAllocator();
+        const temp = global.tarena();
         const arena = self.arena.allocator();
         var buffer: [64 * 1024]u8 = undefined;
         var tasks: SinglyLinkedList(Task) = .empty;
         var count: u32 = 0;
 
         defer if (shared_fd) |fd| fd.release(chunks);
+        errdefer while (tasks.pop()) |t| @as(*ScannerTask, @fieldParentPtr("task", t)).destroy(chunks);
 
         const dir = bkl: {
             if (shared_fd) |fd| {
@@ -431,26 +428,24 @@ const Worktree = struct {
             .inode = true,
         });
 
-        var suffix_buf: [MAX_PATH_LEN]u8 = undefined;
-        suffix_buf[0] = '/';
         var path_buf: [MAX_PATH_LEN]u8 = undefined;
+        const dir_len = dir_path.read(&path_buf);
 
         var entries: SinglyLinkedList(EntryData) = .empty;
 
         while (try bulk.next()) |entry| {
             const name = entry.name;
-            @memcpy(suffix_buf[1 .. 1 + name.len], name);
-            const suffix = suffix_buf[0 .. 1 + name.len];
+            const len = dir_len + 1 + name.len;
+            path_buf[dir_len] = '/';
+            @memcpy(path_buf[dir_len + 1 .. len], name);
             const is_dir = entry.kind == .directory;
             const is_hidden = name.len > 0 and name[0] == '.';
 
-            const path: ChunkedPath = .extend(&dir_path, suffix, 1, chunks);
-            const len = path.read(&path_buf);
             const ignored = isIgnored(effective_ignore, path_buf[0..len], name, is_dir);
 
-            const data = chunks.create(EntryData) catch unreachable;
+            const data = temp.create(EntryData) catch unreachable;
             data.* = .{
-                .path = path,
+                .suffix = temp.dupe(u8, path_buf[dir_len..len]) catch unreachable,
                 .meta = .{
                     .state = bkl: {
                         if (entry.kind == .directory) {
@@ -475,7 +470,7 @@ const Worktree = struct {
                     .kind = .{
                         .scan_dir = .{
                             .shared_fd = null,
-                            .path = path,
+                            .path = dir_path.extend(path_buf[dir_len..len], 1, temp).clone(chunks),
                             .ignore = effective_ignore,
                         },
                     },
@@ -490,16 +485,14 @@ const Worktree = struct {
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
 
-            while (entries.pop()) |data| {
-                self.snapshot.insert(
-                    data.path,
-                    data.meta,
-                );
-                chunks.destroy(data);
-            }
+            const dir_entry = self.snapshot.entries.get_mut(dir_path) orelse unreachable;
+            dir_entry.meta.state = .loaded;
+            const parent = dir_entry.path;
 
-            const entry = self.snapshot.entries.get_mut(dir_path) orelse unreachable;
-            entry.meta.state = .loaded;
+            const paths = self.snapshot.chunks.allocator();
+            while (entries.pop()) |data| {
+                self.snapshot.insert(.extend(&parent, data.suffix, 1, paths), data.meta);
+            }
         }
 
         if (count > 0) {
@@ -515,7 +508,7 @@ const Worktree = struct {
 
                 self.pushTask(task) catch {
                     shared.release(chunks);
-                    chunks.destroy(task);
+                    task.destroy(chunks);
                 };
             }
         } else {
@@ -535,6 +528,11 @@ const ScannerTask = struct {
         },
     },
     task: Task,
+
+    fn destroy(self: *ScannerTask, chunks: Allocator) void {
+        if (self.kind == .scan_dir) self.kind.scan_dir.path.free(chunks);
+        chunks.destroy(self);
+    }
 };
 
 fn taskCallback(task: *Task) void {
@@ -542,10 +540,11 @@ fn taskCallback(task: *Task) void {
 
     const worktree = t.worktree;
     defer worktree.taskDone(t);
+    defer global.tarenaReset();
 
     if (worktree.stopped.load(.acquire)) {
         if (t.kind == .scan_dir) if (t.kind.scan_dir.shared_fd) |fd| {
-            fd.release(worktree.chunks.threadSafeAllocator());
+            fd.release(scanner.chunks.threadSafeAllocator());
         };
         return;
     }
@@ -590,7 +589,7 @@ fn isIgnored(
 }
 
 const EntryData = struct {
-    path: ChunkedPath,
+    suffix: []const u8,
     meta: Snapshot.Meta,
     next: ?*EntryData = null,
 };

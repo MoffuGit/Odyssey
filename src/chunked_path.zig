@@ -90,6 +90,23 @@ pub fn extend(
     };
 }
 
+pub fn clone(self: *const ChunkedPath, alloc: Allocator) ChunkedPath {
+    var memmap: MemMap = .{};
+
+    var iter = self.memmap.ranges.iterator();
+    while (iter.next()) |range| {
+        const chunk = alloc.create(Chunk) catch @panic("SIMD CHUNK Overflow");
+        chunk.* = @as(*const Chunk, @ptrCast(@alignCast(range.base))).*;
+        memmap.push(range.vaddr_range, chunk, alloc) catch @panic("MemMap Range Overflow");
+    }
+
+    return .{
+        .len = self.len,
+        .filename_offset = self.filename_offset,
+        .memmap = memmap,
+    };
+}
+
 pub fn free(self: *ChunkedPath, alloc: Allocator) void {
     var iter = self.memmap.ranges.iterator();
     while (iter.next()) |range| {
@@ -189,6 +206,28 @@ test "multi-chunk path" {
     const bytes = try cs.slice(gpa);
     defer gpa.free(bytes);
     try testing.expectEqualSlices(u8, path, bytes);
+}
+
+test "clone of an extended path owns its chunks and compares equal" {
+    const gpa = testing.allocator;
+
+    var copy = blk: {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const base = new("root", 0, arena.allocator());
+        const path = base.extend("/0123456789abcdef_name", 1, arena.allocator());
+        break :blk path.clone(gpa);
+    };
+    defer copy.free(gpa);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const base = new("root", 0, arena.allocator());
+    const same = base.extend("/0123456789abcdef_name", 1, arena.allocator());
+    const after = base.extend("/0123456789abcdef_namf", 1, arena.allocator());
+
+    try testing.expectEqual(math.Order.eq, copy.cmp(&same));
+    try testing.expectEqual(math.Order.lt, copy.cmp(&after));
 }
 
 test "destroy frees owned chunks and range nodes" {
