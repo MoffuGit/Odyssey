@@ -11,12 +11,12 @@ const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
+const log = @import("log.zig");
 const patch = @import("patch.zig");
 const renderer = @import("renderer.zig");
 const scheduler = @import("scheduler.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
-const log = @import("log.zig");
 
 pub const std_options: std.Options = .{
     .logFn = log.logFn,

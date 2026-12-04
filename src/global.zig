@@ -36,7 +36,7 @@ pub fn tarena() Allocator {
 
     const temp = arena.create(TempArena) catch @panic("OOM");
 
-    temp.* = .{ .arena = .init(gpa) };
+    temp.* = .{ .arena = .init(temp_storage.arena.child_allocator) };
 
     var head = temp_storage.arenas.load(.monotonic);
 
@@ -50,6 +50,7 @@ pub fn tarena() Allocator {
         ) orelse break;
     }
 
+    TempArena.local = temp;
     return temp.arena.allocator();
 }
 
@@ -59,7 +60,7 @@ pub fn tarenaReset() void {
 
 const TempStorage = struct {
     pub const @"test": TempStorage = .{
-        .arena = .init(testing.allocator),
+        .arena = .init(std.heap.page_allocator),
     };
 
     arena: ArenaAllocator,
