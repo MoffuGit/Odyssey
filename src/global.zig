@@ -54,13 +54,13 @@ pub fn tarena() Allocator {
     return temp.arena.allocator();
 }
 
-pub fn tarenaReset() void {
+pub fn treset() void {
     if (TempArena.local) |temp| _ = temp.arena.reset(.retain_capacity);
 }
 
 const TempStorage = struct {
     pub const @"test": TempStorage = .{
-        .arena = .init(std.heap.page_allocator),
+        .arena = .init(testing.allocator),
     };
 
     arena: ArenaAllocator,

@@ -77,8 +77,6 @@ pub fn run() !void {
 pub fn displayCallback() bool {
     display() catch |err| log.err("frame err={}", .{err});
 
-    global.tarenaReset();
-
     return true;
 }
 

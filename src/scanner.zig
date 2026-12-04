@@ -357,9 +357,11 @@ pub const Worktree = struct {
     }
 
     fn scanDir(self: *Worktree, dir_path: ChunkedPath, shared_fd: ?*SharedFd, ignore: ?*const IgnoreNode) !void {
-        const io = global.io;
         const chunks = scanner.chunks.threadSafeAllocator();
+
         const temp = global.tarena();
+        defer global.treset();
+
         const arena = self.arena.allocator();
         var buffer: [64 * 1024]u8 = undefined;
         var tasks: SinglyLinkedList(Task) = .empty;
@@ -372,23 +374,23 @@ pub const Worktree = struct {
             if (shared_fd) |fd| {
                 const len = dir_path.basename(&buffer);
                 break :bkl try fd.dir.openDir(
-                    io,
+                    global.io,
                     buffer[0..len],
                     .{ .follow_symlinks = false, .iterate = true },
                 );
             }
 
             break :bkl try Io.Dir.cwd().openDir(
-                io,
+                global.io,
                 self.snapshot.abs_root,
                 .{ .follow_symlinks = false, .iterate = true },
             );
         };
-        errdefer dir.close(io);
+        errdefer dir.close(global.io);
 
         var effective_ignore: ?*const IgnoreNode = ignore;
         {
-            const content = dir.readFile(io, ".gitignore", &buffer) catch null;
+            const content = dir.readFile(global.io, ".gitignore", &buffer) catch null;
 
             if (content) |src| {
                 const gi = try GitIgnore.parse(arena, src);
@@ -462,8 +464,8 @@ pub const Worktree = struct {
         }
 
         {
-            self.mutex.lockUncancelable(io);
-            defer self.mutex.unlock(io);
+            self.mutex.lockUncancelable(global.io);
+            defer self.mutex.unlock(global.io);
 
             const dir_entry = self.snapshot.entries.get_mut(dir_path) orelse unreachable;
             dir_entry.meta.state = .loaded;
@@ -492,7 +494,7 @@ pub const Worktree = struct {
                 };
             }
         } else {
-            dir.close(io);
+            dir.close(global.io);
         }
     }
 };
@@ -520,7 +522,6 @@ fn taskCallback(task: *Task) void {
 
     const worktree = t.worktree;
     defer worktree.taskDone(t);
-    defer global.tarenaReset();
 
     if (worktree.stopped.load(.acquire)) {
         if (t.kind == .scan_dir) if (t.kind.scan_dir.shared_fd) |fd| {

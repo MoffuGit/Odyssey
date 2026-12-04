@@ -146,6 +146,10 @@ pub fn run(key: u64, str: []const u8) !Run {
     context.ShapeEnd();
 
     const arena = cache.arena.allocator();
+
+    const temp = global.tarena();
+    defer global.treset();
+
     var temp_pieces: SinglyLinkedList(PieceNode) = .empty;
     var count: usize = 0;
 
@@ -171,7 +175,7 @@ pub fn run(key: u64, str: []const u8) !Run {
                 .descent = font.metrics.descent,
             };
 
-            const node = try global.tarena().create(PieceNode);
+            const node = try temp.create(PieceNode);
             node.* = .{ .piece = piece };
             temp_pieces.append(node);
             count += 1;
@@ -205,15 +209,20 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
 
     const arena = cache.arena.allocator();
 
+    const temp = global.tarena();
+    defer global.treset();
+
     const scale = font.scale(font_size);
     var buffer: std.ArrayList(u8) = .empty;
     const bitmap = try font.ttf.glyphBitmap(
-        global.tarena(),
+        temp,
         &buffer,
         @fromBackingInt(index),
         scale,
         scale,
     );
+
+    defer global.treset();
 
     var region: Atlas.Region = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
     var rotate = false;
@@ -325,6 +334,7 @@ const Font = struct {
             kb.KBTS_LOAD_FONT_ERROR_NONE => {},
             kb.KBTS_LOAD_FONT_ERROR_NEED_TO_CREATE_BLOB => {
                 const scratch = try global.tarena().alignedAlloc(u8, .@"16", @intCast(scratch_size));
+                defer global.treset();
 
                 const output = try arena.alignedAlloc(u8, .@"16", @intCast(output_size));
                 if (kb.kbts_PlaceBlob(&self.kbf, &state, scratch.ptr, output.ptr) != kb.KBTS_LOAD_FONT_ERROR_NONE) return;
