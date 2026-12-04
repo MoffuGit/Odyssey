@@ -98,14 +98,12 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
 
         if (worktree.generation == worktree.last_generation) continue;
 
-        const snapshot = worktree.snapshot.clone() catch continue;
-
         worktree.last_generation = worktree.generation;
+
         core.pushEvt(.{ .worktree = .{
             .key = worktree.key,
             .generation = worktree.generation,
             .status = worktree.status,
-            .snapshot = snapshot,
         } });
     }
 
@@ -114,6 +112,7 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
 
 pub fn open(key: Key, abs_path: []const u8) !void {
     const chunks = scanner.chunks.threadSafeAllocator();
+
     const worktree = try chunks.create(Worktree);
     errdefer chunks.destroy(worktree);
 
@@ -126,6 +125,7 @@ pub fn close(key: Key) void {
     const worktree = scanner.worktrees.get(key) orelse return;
 
     worktree.stop();
+
     scanner.waker.wake() catch {};
 }
 
@@ -173,26 +173,6 @@ pub const Snapshot = struct {
         }) catch @panic("Snapshot Nodes Overflow");
     }
 
-    pub fn clone(self: *const Snapshot) !Snapshot {
-        var copy: Snapshot = .{
-            .chunks = .init(global.gpa),
-            .entries = undefined,
-            .abs_root = undefined,
-            .root_name = undefined,
-            .next_entry_id = .init(self.next_entry_id.load(.monotonic)),
-        };
-
-        const chunks = copy.chunks.allocator();
-        errdefer copy.chunks.deinit();
-
-        copy.abs_root = try chunks.dupe(u8, self.abs_root);
-        copy.root_name = try chunks.dupe(u8, self.root_name);
-
-        copy.entries = try self.entries.clone(chunks);
-
-        return copy;
-    }
-
     pub fn deinit(self: *Snapshot) void {
         self.chunks.deinit();
     }
@@ -225,7 +205,7 @@ pub const Snapshot = struct {
     };
 };
 
-const Worktree = struct {
+pub const Worktree = struct {
     key: Key,
     next: ?*Worktree = null,
     prev: ?*Worktree = null,

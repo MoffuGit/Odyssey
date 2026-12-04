@@ -7,6 +7,7 @@ const testing = std.testing;
 const async = @import("async.zig");
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
+const constants = @import("constants.zig");
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
 const slotmap = datastruct.slotmap;
@@ -105,18 +106,6 @@ pub fn deinit() void {
 
     core.wakeup.deinit();
 
-    var events: [128]Event = undefined;
-    const events_len = core.events.pop(&events);
-    for (events[0..events_len]) |*evt| switch (evt.*) {
-        .echo => {},
-        .worktree => |*data| data.snapshot.deinit(),
-    };
-
-    var iter = core.worktree_cache.iterator();
-    while (iter.next()) |cached| {
-        cached.snapshot.deinit();
-    }
-
     core.frame_arena.deinit();
     core.arena.deinit();
     core.chunks.deinit();
@@ -196,23 +185,12 @@ pub fn flush() !void {
         switch (evt) {
             .echo => |id| log.debug("echo: {}", .{id}),
             .worktree => |data| {
-                var snapshot = data.snapshot;
-
-                if (core.entities.get(data.key) == null) snapshot.deinit();
-
-                const entry = if (core.worktree_cache.get(data.key)) |entry| blk: {
-                    entry.snapshot.deinit();
-                    break :blk entry;
-                } else blk: {
-                    const entry = chunks.create(WorktreeCache) catch |err| {
-                        snapshot.deinit();
-                        return err;
-                    };
+                const entry = core.worktree_cache.get(data.key) orelse blk: {
+                    const entry = try chunks.create(WorktreeCache);
                     entry.* = .{
                         .key = data.key,
                         .generation = undefined,
                         .status = undefined,
-                        .snapshot = undefined,
                     };
                     core.worktree_cache.insert(data.key, entry);
                     break :blk entry;
@@ -220,7 +198,6 @@ pub fn flush() !void {
 
                 entry.generation = data.generation;
                 entry.status = data.status;
-                entry.snapshot = snapshot;
             },
         }
     }
@@ -234,10 +211,7 @@ pub fn flush() !void {
             .close_worktree => |key| {
                 const entity = core.entities.get(key) orelse continue;
 
-                if (core.worktree_cache.remove(key)) |cached| {
-                    cached.snapshot.deinit();
-                    chunks.destroy(cached);
-                }
+                if (core.worktree_cache.remove(key)) |cached| chunks.destroy(cached);
 
                 remove(entity);
 
@@ -346,7 +320,6 @@ pub const Event = union(enum) {
         key: Key,
         generation: u64,
         status: scanner.Status,
-        snapshot: scanner.Snapshot,
     },
 };
 
@@ -382,36 +355,9 @@ pub const WorktreeCache = struct {
 
     generation: u64,
     status: scanner.Status,
-    snapshot: scanner.Snapshot,
+
     pub const Context = Key.Context;
 };
-
-test "Worktree" {
-    const chromium_path = @import("test_options").chromium_path;
-
-    try init();
-    defer deinit();
-
-    try scheduler.init();
-    defer scheduler.deinit();
-
-    try pushCmd(.{ .open_worktree = chromium_path });
-    try flush();
-
-    const key = childFromKind(core.root, .worktree).?.key;
-
-    const cached = while (true) {
-        try flush();
-        if (worktree(key)) |cached| break cached;
-        try global.io.sleep(.fromMilliseconds(1), .awake);
-    };
-    try testing.expectEqualStrings(chromium_path, cached.snapshot.abs_root);
-
-    try pushCmd(.{ .close_worktree = key });
-    try flush();
-
-    try testing.expect(worktree(key) == null);
-}
 
 test "benchmark: Worktree initial scan" {
     const chromium_path = @import("test_options").chromium_path;
@@ -448,10 +394,7 @@ test "benchmark: Worktree initial scan" {
 
         while (true) {
             try flush();
-            const cached = worktree(key);
-            if (cached) |w| std.mem.doNotOptimizeAway(w.snapshot.entries.count);
-
-            if (cached) |w| if (w.status == .idle) break;
+            if (worktree(key)) |w| if (w.status == .idle) break;
 
             try io.sleep(.fromMilliseconds(16), .awake);
         }
