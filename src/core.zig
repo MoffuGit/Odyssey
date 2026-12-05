@@ -232,13 +232,13 @@ pub fn pushMessage(msg: Message) !void {
     const chunks = core.thread_safe_chunks.threadSafeAllocator();
 
     const dupe: Message = switch (msg) {
-        .echo, .close_worktree, .stop => msg,
         .open_worktree => |data| .{
             .open_worktree = .{
                 .abs_path = try chunks.dupe(u8, data.abs_path),
                 .key = data.key,
             },
         },
+        else => msg,
     };
 
     core.messages.push(dupe);
@@ -249,8 +249,8 @@ pub fn pushCommand(params: Params) !void {
     const cmd = try arena.create(Command);
 
     const dupe: Params = switch (params) {
-        .close_worktree => params,
         .open_worktree => |path| .{ .open_worktree = try arena.dupe(u8, path) },
+        else => params,
     };
 
     cmd.* = .{ .params = dupe };

@@ -96,19 +96,19 @@ pub const View = struct {
         self.events.append(node);
     }
 
-    pub fn pushPattern(self: *View, segments: []const []const u8, value: [4]f32) !void {
+    pub fn pushColor(self: *View, labels: []const []const u8, value: [4]f32) !void {
         const arena = self.frameArena();
 
-        const pattern = try arena.create(Pattern);
+        const pattern = try arena.create(Color);
 
-        const dupe = try arena.dupe([]const u8, segments);
+        const dupe = try arena.dupe([]const u8, labels);
 
-        for (0..segments.len) |idx| {
-            dupe[idx] = try arena.dupe(u8, segments[idx]);
+        for (0..labels.len) |idx| {
+            dupe[idx] = try arena.dupe(u8, labels[idx]);
         }
 
         pattern.* = .{
-            .segments = dupe,
+            .labels = dupe,
             .value = value,
         };
 
@@ -322,7 +322,7 @@ pub fn end() void {
         while (iter.next()) |cached| {
             const block: *Block = @fieldParentPtr("cached", cached);
 
-            if (block.touched_frame != local.frame) {
+            if (block.last_frame != local.frame) {
                 iter.remove();
                 chunks.destroy(block);
             }
@@ -516,7 +516,7 @@ pub fn blk(options: Block.Options) *Block {
         if (local.block_cache.get(key)) |c| {
             const block: *Block = @fieldParentPtr("cached", c);
 
-            if (block.touched_frame == local.frame) {
+            if (block.last_frame == local.frame) {
                 log.warn("Repeated block key", .{});
                 break :bkl null;
             }
@@ -543,10 +543,11 @@ pub fn blk(options: Block.Options) *Block {
     block.build(local, options.flags);
 
     inline for (@typeInfo(Stacks.Field).@"enum".field_values) |value| {
+        const field: Stacks.Field = @fromBackingInt(value);
         const flag = @as(u64, 1) << value;
         if (local.pop_flags & flag != 0) {
             local.pop_flags &= ~flag;
-            if (local.stacks.pop(@fromBackingInt(value)) == null) unreachable;
+            _ = local.stacks.pop(field) orelse unreachable;
         }
     }
 
@@ -586,11 +587,9 @@ pub fn popAttrs(comptime fields: []const StackField) void {
 }
 
 pub fn nextAttr(attr: Attribute) void {
+    const field = meta.activeTag(attr);
     pushAttr(attr);
-    flagStack(meta.activeTag(attr));
-}
 
-fn flagStack(field: StackField) void {
     local.pop_flags |= stackFlag(field);
 }
 
@@ -766,10 +765,10 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
     return animation.current;
 }
 
-const Pattern = struct {
-    next: ?*Pattern = null,
+const Color = struct {
+    next: ?*Color = null,
 
-    segments: [][]const u8,
+    labels: [][]const u8,
     value: [4]f32,
 };
 
@@ -778,7 +777,7 @@ const Theme = struct {
         .patterns = .empty,
     };
 
-    patterns: SinglyLinkedList(Pattern),
+    patterns: SinglyLinkedList(Color),
 };
 
 const EventNode = struct {
@@ -834,7 +833,7 @@ pub const Block = struct {
 
     key: ?u64,
     cached: Cached,
-    touched_frame: u64,
+    last_frame: u64,
 
     axis: Axis,
     scale: f32,
@@ -904,7 +903,7 @@ pub const Block = struct {
         .prev = null,
         .parent = null,
         .axis = .x,
-        .touched_frame = 0,
+        .last_frame = 0,
         .sizing = @splat(.none),
         .shrink = @splat(0.0),
         .color = @splat(0.0),
@@ -953,7 +952,7 @@ pub const Block = struct {
             self.thickness = view.stacks.get(.thickness).head.?.value;
         }
 
-        self.touched_frame = view.frame;
+        self.last_frame = view.frame;
     }
 
     pub fn reset(self: *Block) void {

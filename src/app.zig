@@ -202,12 +202,12 @@ pub fn render() !void {
 }
 
 pub fn renderWindow(window_state: *WindowState) !void {
-    const segments: [2][]const u8 = .{
+    const label: [2][]const u8 = .{
         "some",
         "none",
     };
 
-    try window_state.view.pushPattern(&segments, @splat(0.0));
+    try window_state.view.pushColor(&label, @splat(0.0));
 
     {
         view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
