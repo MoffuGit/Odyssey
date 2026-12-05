@@ -32,8 +32,8 @@ pub const View = struct {
     arena: heap.ArenaAllocator,
     chunks: ChunkAllocator,
     mouse: [2]f32,
-    block_count: u64,
-    root: ?*Block,
+    box_count: u64,
+    root: ?*Box,
 
     frame: u64,
     dt: f32,
@@ -46,7 +46,7 @@ pub const View = struct {
     hot: ?u64,
     active: ?u64,
     events: DoublyLinkedList(EventNode),
-    block_cache: HashTable(u64, Cached, Block.Context),
+    box_cache: HashTable(u64, Cached, Box.Context),
     animation_cache: HashTable(u64, Cached, Animation.Context),
     animations: DoublyLinkedList(Animation),
 
@@ -58,11 +58,11 @@ pub const View = struct {
             .hot = null,
             .events = .empty,
             .mouse = @splat(0.0),
-            .block_cache = undefined,
+            .box_cache = undefined,
             .animation_cache = undefined,
             .arena = .init(global.gpa),
             .root = null,
-            .block_count = 0,
+            .box_count = 0,
             .frame = 0,
             .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
             .stacks = .empty,
@@ -76,7 +76,7 @@ pub const View = struct {
 
         errdefer self.chunks.deinit();
 
-        try self.block_cache.init(2048, .{}, arena);
+        try self.box_cache.init(2048, .{}, arena);
         try self.animation_cache.init(2048, .{}, arena);
     }
 
@@ -132,7 +132,7 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
     local.root = null;
     local.stacks = .empty;
     local.pop_flags = 0;
-    local.block_count = 0;
+    local.box_count = 0;
 
     if (local.active == null) local.hot = null;
 
@@ -145,13 +145,13 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
     width(.{ .fixed = window_size[0] });
     height(.{ .fixed = window_size[1] });
 
-    local.root = blk(.{});
+    local.root = box(.{});
 
-    pushAttr(.{ .parent = local.root orelse unreachable });
-    pushAttr(.{ .width = .fit });
-    pushAttr(.{ .height = .fit });
-    pushAttr(.{ .font_family = fnt });
-    pushAttr(.{ .font_size = 32.0 });
+    pushAttr(.parent, local.root orelse unreachable);
+    pushAttr(.width, .fit);
+    pushAttr(.height, .fit);
+    pushAttr(.font_family, fnt);
+    pushAttr(.font_size, 32.0);
 
     var iter = local.animations.iterator();
     while (iter.next()) |animation| {
@@ -168,9 +168,9 @@ pub fn end() void {
     const root = local.root orelse unreachable;
 
     inline for (0..2) |axis| {
-        var block: ?*Block = root;
+        var bx: ?*Box = root;
 
-        while (block) |current| : (block = current.nextPre()) {
+        while (bx) |current| : (bx = current.nextPre()) {
             switch (current.sizing[axis]) {
                 .fixed => |fixed| current.size[axis] = fixed,
                 .text => |base| {
@@ -180,9 +180,9 @@ pub fn end() void {
             }
         }
 
-        block = root;
+        bx = root;
 
-        while (block) |current| : (block = current.nextPre()) {
+        while (bx) |current| : (bx = current.nextPre()) {
             switch (current.sizing[axis]) {
                 .percent => |percent| {
                     current.size[axis] = size: {
@@ -202,9 +202,9 @@ pub fn end() void {
             }
         }
 
-        block = root.firstPost();
+        bx = root.firstPost();
 
-        while (block) |current| : (block = current.nextPost()) {
+        while (bx) |current| : (bx = current.nextPost()) {
             switch (current.sizing[axis]) {
                 .fit => {
                     var total: f32 = 0.0;
@@ -223,9 +223,9 @@ pub fn end() void {
             }
         }
 
-        block = root;
+        bx = root;
 
-        while (block) |current| : (block = current.nextPre()) {
+        while (bx) |current| : (bx = current.nextPre()) {
             const allowed = current.size[axis];
             const overflow_mask = @as(u2, 1) << axis;
 
@@ -280,9 +280,9 @@ pub fn end() void {
             }
         }
 
-        block = root;
+        bx = root;
 
-        while (block) |current| : (block = current.nextPre()) {
+        while (bx) |current| : (bx = current.nextPre()) {
             var position: f32 = 0.0;
             var bounds: f32 = 0.0;
 
@@ -317,14 +317,14 @@ pub fn end() void {
     }
 
     {
-        var iter = local.block_cache.iterator();
+        var iter = local.box_cache.iterator();
 
         while (iter.next()) |cached| {
-            const block: *Block = @fieldParentPtr("cached", cached);
+            const bx: *Box = @fieldParentPtr("cached", cached);
 
-            if (block.last_frame != local.frame) {
+            if (bx.last_frame != local.frame) {
                 iter.remove();
-                chunks.destroy(block);
+                chunks.destroy(bx);
             }
         }
     }
@@ -393,18 +393,18 @@ pub fn keyFromString(seed: u64, str: []const u8) ?u64 {
     return key;
 }
 
-pub fn textPosition(block: *Block) struct { f32, f32 } {
+pub fn textPosition(bx: *Box) struct { f32, f32 } {
     var position: [2]f32 = @splat(0.0);
-    position[1] = @floor((block.rect[0][1] + block.rect[1][1]) / 2.0 + (block.text_dim.ascent / 2.0 + block.text_dim.descent / 2.0));
+    position[1] = @floor((bx.rect[0][1] + bx.rect[1][1]) / 2.0 + (bx.text_dim.ascent / 2.0 + bx.text_dim.descent / 2.0));
 
-    switch (block.text_align) {
-        .left => position[0] = block.rect[0][0] + block.text_padding,
+    switch (bx.text_align) {
+        .left => position[0] = bx.rect[0][0] + bx.text_padding,
         .center => {
-            position[0] = @trunc((block.rect[0][0] + block.rect[1][0]) / 2.0 - block.text_dim.size[0] / 2.0);
+            position[0] = @trunc((bx.rect[0][0] + bx.rect[1][0]) / 2.0 - bx.text_dim.size[0] / 2.0);
         },
         .right => {
-            position[0] = @trunc(block.rect[1][0] - block.text_dim.size[0] - block.text_padding);
-            position[0] = std.math.clamp(position[0], block.rect[0][0], block.rect[1][0]);
+            position[0] = @trunc(bx.rect[1][0] - bx.text_dim.size[0] - bx.text_padding);
+            position[0] = std.math.clamp(position[0], bx.rect[0][0], bx.rect[1][0]);
         },
     }
     return .{ position[0], position[1] };
@@ -416,31 +416,31 @@ pub fn displayString(str: []const u8) []const u8 {
     return str[0..idx];
 }
 
-pub fn setDisplayString(block: *Block, str: []const u8) void {
+pub fn setDisplayString(bx: *Box, str: []const u8) void {
     const arena = local.frameArena();
 
     const dupe = arena.dupe(u8, str) catch return;
     const display = displayString(str);
 
-    block.string = dupe;
+    bx.string = dupe;
     if (display.len == 0) return;
 
-    const run = font.run(block.font_family, display) catch |err| {
+    const run = font.run(bx.font_family, display) catch |err| {
         log.err("Run err={}", .{err});
         return;
     };
 
-    block.run = run;
-    block.text_dim = font.dimension(run.pieces, block.font_size);
+    bx.run = run;
+    bx.text_dim = font.dimension(run.pieces, bx.font_size);
 }
 
-pub fn signal(block: *Block) Signal {
-    const flags = block.flags;
+pub fn signal(bx: *Box) Signal {
+    const flags = bx.flags;
 
     var sign: Signal = .none;
 
     const mouse = local.mouse;
-    const rect = block.rect;
+    const rect = bx.rect;
 
     const in_bounds = rng2.contains(rect, mouse);
 
@@ -455,14 +455,14 @@ pub fn signal(block: *Block) Signal {
                     in_bounds)
                 {
                     consumed = true;
-                    local.hot = block.key;
-                    local.active = block.key;
+                    local.hot = bx.key;
+                    local.active = bx.key;
                     sign.mouse_pressed = true;
                 }
 
                 if (flags.mouse and
                     data.type == .mouse_button_released and
-                    local.active == block.key)
+                    local.active == bx.key)
                 {
                     consumed = true;
                     local.active = null;
@@ -477,18 +477,18 @@ pub fn signal(block: *Block) Signal {
     }
 
     if (flags.mouse and in_bounds and
-        (local.hot == null or local.hot == block.key) and
-        (local.active == null or local.active == block.key))
+        (local.hot == null or local.hot == bx.key) and
+        (local.active == null or local.active == bx.key))
     {
         sign.hovered = true;
-        local.hot = block.key;
+        local.hot = bx.key;
     }
 
     if (in_bounds) {
         sign.mouse_over = true;
     }
 
-    if (block.key) |key| {
+    if (bx.key) |key| {
         sign.hot = key == local.hot;
         sign.active = key == local.active;
     }
@@ -505,42 +505,42 @@ pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
     return mem.print(buffer, format, args) catch unreachable;
 }
 
-pub fn blk(options: Block.Options) *Block {
+pub fn box(opts: Box.Options) *Box {
     const frame_arena = local.frameArena();
     const chunks = local.chunks.allocator();
 
     const cached = bkl: {
-        const str = options.str orelse break :bkl null;
+        const str = opts.str orelse break :bkl null;
         const key = keyFromString(activeSeed(), str) orelse break :bkl null;
 
-        if (local.block_cache.get(key)) |c| {
-            const block: *Block = @fieldParentPtr("cached", c);
+        if (local.box_cache.get(key)) |c| {
+            const bx: *Box = @fieldParentPtr("cached", c);
 
-            if (block.last_frame == local.frame) {
-                log.warn("Repeated block key", .{});
+            if (bx.last_frame == local.frame) {
+                log.warn("Repeated box key", .{});
                 break :bkl null;
             }
 
-            block.reset();
-            break :bkl block;
+            bx.reset();
+            break :bkl bx;
         } else {
-            const block = chunks.create(Block) catch @panic("OOM");
-            block.* = .none;
-            block.key = key;
+            const bx = chunks.create(Box) catch @panic("OOM");
+            bx.* = .none;
+            bx.key = key;
 
-            local.block_cache.insert(key, &block.cached);
-            break :bkl block;
+            local.box_cache.insert(key, &bx.cached);
+            break :bkl bx;
         }
     };
 
-    const block = if (cached) |c| c else bkl: {
-        const block = frame_arena.create(Block) catch @panic("OOM");
-        block.* = .none;
+    const bx = if (cached) |c| c else bkl: {
+        const bx = frame_arena.create(Box) catch @panic("OOM");
+        bx.* = .none;
 
-        break :bkl block;
+        break :bkl bx;
     };
 
-    block.build(local, options.flags);
+    bx.build(local, opts.flags);
 
     inline for (@typeInfo(Stacks.Field).@"enum".field_values) |value| {
         const field: Stacks.Field = @fromBackingInt(value);
@@ -551,29 +551,25 @@ pub fn blk(options: Block.Options) *Block {
         }
     }
 
-    local.block_count += 1;
+    local.box_count += 1;
 
-    if (block.flags.text) {
-        if (options.str) |str| setDisplayString(block, str);
+    if (bx.flags.text) {
+        if (opts.str) |str| setDisplayString(bx, str);
     }
 
-    if (block.flags.animate) assert(block.key != null);
+    if (bx.flags.animate) assert(bx.key != null);
 
-    return block;
+    return bx;
 }
 
-pub fn pushAttr(attr: Attribute) void {
+pub fn pushAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
+    assert(local.pop_flags & stackFlag(field) == 0);
+
     const arena = local.frameArena();
 
-    switch (attr) {
-        inline else => |value, flag| {
-            assert(local.pop_flags & stackFlag(flag) == 0);
-
-            const node = arena.create(Node(flag)) catch @panic("OOM");
-            node.* = .{ .value = value };
-            local.stacks.prepend(flag, node);
-        },
-    }
+    const node = arena.create(Node(field)) catch @panic("OOM");
+    node.* = .{ .value = value };
+    local.stacks.prepend(field, node);
 }
 
 pub fn popAttr(comptime field: StackField) void {
@@ -586,9 +582,8 @@ pub fn popAttrs(comptime fields: []const StackField) void {
     inline for (fields) |field| local.popAttr(field);
 }
 
-pub fn nextAttr(attr: Attribute) void {
-    const field = meta.activeTag(attr);
-    pushAttr(attr);
+pub fn nextAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
+    pushAttr(field, value);
 
     local.pop_flags |= stackFlag(field);
 }
@@ -597,47 +592,56 @@ fn stackFlag(field: StackField) u64 {
     return @as(u64, 1) << @backingInt(field);
 }
 
+pub fn nextFlag() *Box.Flags {
+    if (local.pop_flags & stackFlag(.flags) == 0) {
+        nextAttr(.flags, .{});
+    }
+
+    const h = local.stacks.get(.flags).head orelse unreachable;
+    return &h.value;
+}
+
 pub fn shrink(factor: f32) void {
     const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
 
     switch (axis) {
-        .x => nextAttr(.{ .width_shrink = factor }),
-        .y => nextAttr(.{ .height_shrink = factor }),
+        .x => nextAttr(.width_shrink, factor),
+        .y => nextAttr(.height_shrink, factor),
     }
 }
 
 pub fn rounded(radius: f32) void {
-    nextAttr(.{ .radius = @splat(radius) });
+    nextAttr(.radius, @splat(radius));
 }
 
 pub fn fontFamily(value: u64) void {
-    nextAttr(.{ .font_family = value });
+    nextAttr(.font_family, value);
 }
 
 pub fn fontSize(value: f32) void {
-    nextAttr(.{ .font_size = value });
+    nextAttr(.font_size, value);
 }
 
 pub fn textColor(value: [4]f32) void {
-    nextAttr(.{ .text_color = value });
+    nextAttr(.text_color, value);
 }
 
 pub fn textAlign(value: TextAlign) void {
-    nextAttr(.{ .text_align = value });
+    nextAttr(.text_align, value);
 }
 
 pub fn textPadding(value: f32) void {
-    nextAttr(.{ .text_padding = value });
+    nextAttr(.text_padding, value);
 }
 
 pub fn scale(value: f32) void {
-    nextAttr(.{ .scale = value });
+    nextAttr(.scale, value);
 }
 
 pub fn shift(value: f32, axis: Axis) void {
     switch (axis) {
-        .x => nextAttr(.{ .shift_x = value }),
-        .y => nextAttr(.{ .shift_y = value }),
+        .x => nextAttr(.shift_x, value),
+        .y => nextAttr(.shift_y, value),
     }
 }
 
@@ -647,39 +651,30 @@ pub fn size(sizing: Sizing) void {
 }
 
 pub fn width(sizing: Sizing) void {
-    nextAttr(.{ .width = sizing });
+    nextAttr(.width, sizing);
 }
 
 pub fn height(sizing: Sizing) void {
-    nextAttr(.{ .height = sizing });
-}
-
-pub fn nextFlag() *Block.Flags {
-    if (local.pop_flags & stackFlag(.flags) == 0) {
-        nextAttr(.{ .flags = .{} });
-    }
-
-    const h = local.stacks.get(.flags).head orelse unreachable;
-    return &h.value;
+    nextAttr(.height, sizing);
 }
 
 pub fn background(color: [4]f32) void {
-    nextAttr(.{ .background = color });
+    nextAttr(.background, color);
     nextFlag().background = true;
 }
 
 pub fn border(thickness: f32, color: [4]f32) void {
-    nextAttr(.{ .border = color });
-    nextAttr(.{ .thickness = thickness });
+    nextAttr(.border, color);
+    nextAttr(.thickness, thickness);
     nextFlag().border = true;
 }
 
 pub fn col() void {
-    nextAttr(.{ .axis = .y });
+    nextAttr(.axis, .y);
 }
 
 pub fn row() void {
-    local.nextAttr(.{ .axis = .x });
+    local.nextAttr(.axis, .x);
 }
 
 pub fn spacer(sizing: Sizing, factor: f32) void {
@@ -692,11 +687,11 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
 
     shrink(factor);
 
-    _ = blk(.{});
+    _ = box(.{});
 }
 
 pub fn button(str: []const u8) Signal {
-    const block = blk(.{
+    const bx = box(.{
         .str = str,
         .flags = .{
             .mouse = true,
@@ -705,7 +700,7 @@ pub fn button(str: []const u8) Signal {
         },
     });
 
-    return signal(block);
+    return signal(bx);
 }
 
 pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options(tag)) f32 {
@@ -746,12 +741,14 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
 
     assert(meta.activeTag(animation.motion) == tag);
 
-    switch (animation.motion) {
-        .spring => |*spring| {
-            const velocity = spring.velocity;
+    comptime switch (tag) {
+        .spring => {
+            const velocity = animation.motion.spring.velocity;
 
-            spring.* = motion.spring;
+            var spring = motion.spring;
             spring.velocity = velocity;
+
+            animation.motion = .{ .spring = spring };
 
             if (@abs(animation.current - animation.target) <= @abs(animation.epsilon) and
                 @abs(spring.velocity) <= @abs(spring.epsilon))
@@ -760,7 +757,7 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
                 spring.velocity = 0;
             }
         },
-    }
+    };
 
     return animation.current;
 }
@@ -798,14 +795,14 @@ const Event = union(enum) {
 };
 
 pub const Attribute = union(enum) {
-    parent: *Block,
+    parent: *Box,
     axis: Axis,
     background: [4]f32,
     width: Sizing,
     width_shrink: f32,
     height: Sizing,
     height_shrink: f32,
-    flags: Block.Flags,
+    flags: Box.Flags,
     radius: [4]f32,
     border: [4]f32,
     thickness: f32,
@@ -823,13 +820,13 @@ const Stacks = TaggedLinkedList(Attribute);
 const StackField = Stacks.Field;
 const Node = Stacks.Node;
 
-pub const Block = struct {
-    children: DoublyLinkedList(Block),
+pub const Box = struct {
+    children: DoublyLinkedList(Box),
     child_count: u8,
 
-    next: ?*Block,
-    prev: ?*Block,
-    parent: ?*Block,
+    next: ?*Box,
+    prev: ?*Box,
+    parent: ?*Box,
 
     key: ?u64,
     cached: Cached,
@@ -880,12 +877,12 @@ pub const Block = struct {
             return k;
         }
         pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
-            const block: *Block = @fieldParentPtr("cached", cached);
-            return k == block.key;
+            const bx: *Box = @fieldParentPtr("cached", cached);
+            return k == bx.key;
         }
     };
 
-    pub const none: Block = .{
+    pub const none: Box = .{
         .shift = @splat(0.0),
         .text_dim = .{},
         .scale = 1.0,
@@ -918,7 +915,7 @@ pub const Block = struct {
         .thickness = 0.0,
     };
 
-    fn build(self: *Block, view: *View, flags: Flags) void {
+    fn build(self: *Box, view: *View, flags: Flags) void {
         if (view.stacks.get(.parent).head) |p| {
             p.value.child_count += 1;
             p.value.children.append(self);
@@ -955,7 +952,7 @@ pub const Block = struct {
         self.last_frame = view.frame;
     }
 
-    pub fn reset(self: *Block) void {
+    pub fn reset(self: *Box) void {
         self.children = .empty;
         self.child_count = 0;
         self.next = null;
@@ -979,7 +976,7 @@ pub const Block = struct {
         self.run = null;
     }
 
-    pub fn nextPre(self: *Block) ?*Block {
+    pub fn nextPre(self: *Box) ?*Box {
         if (self.children.first) |child| return child;
 
         var ancestor = self;
@@ -989,13 +986,13 @@ pub const Block = struct {
         }
     }
 
-    pub fn firstPost(self: *Block) *Block {
-        var block = self;
-        while (block.children.first) |child| block = child;
-        return block;
+    pub fn firstPost(self: *Box) *Box {
+        var bx = self;
+        while (bx.children.first) |child| bx = child;
+        return bx;
     }
 
-    pub fn nextPost(self: *Block) ?*Block {
+    pub fn nextPost(self: *Box) ?*Box {
         return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
     }
 };
@@ -1016,13 +1013,13 @@ const Animation = struct {
     last_frame: u64,
     key: u64,
 
-    pub fn Options(comptime kind: meta.Tag(Motion)) type {
+    pub fn Options(comptime tag: meta.Tag(Motion)) type {
         return struct {
             initial: f32,
             target: f32,
             epsilon: f32 = 0.005,
             reset: bool = false,
-            motion: @FieldType(Motion, @tagName(kind)).Options,
+            motion: @FieldType(Motion, @tagName(tag)).Options,
         };
     }
 

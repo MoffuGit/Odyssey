@@ -223,7 +223,7 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
             view.textAlign(.right);
 
-            view.pushAttr(.{ .parent = view.blk(.{}) });
+            view.pushAttr(.parent, view.box(.{}));
             view.spacer(.grow, 1.0);
 
             defer {
@@ -233,7 +233,7 @@ pub fn renderWindow(window_state: *WindowState) !void {
 
             view.col();
 
-            view.pushAttr(.{ .parent = view.blk(.{}) });
+            view.pushAttr(.parent, view.box(.{}));
             view.spacer(.grow, 1.0);
 
             defer {
