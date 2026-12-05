@@ -147,11 +147,11 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
 
     local.root = box(.{});
 
-    pushAttr(.parent, local.root orelse unreachable);
-    pushAttr(.width, .fit);
-    pushAttr(.height, .fit);
-    pushAttr(.font_family, fnt);
-    pushAttr(.font_size, 32.0);
+    push(.parent, local.root orelse unreachable);
+    push(.width, .fit);
+    push(.height, .fit);
+    push(.font_family, fnt);
+    push(.font_size, 32.0);
 
     var iter = local.animations.iterator();
     while (iter.next()) |animation| {
@@ -562,7 +562,7 @@ pub fn box(opts: Box.Options) *Box {
     return bx;
 }
 
-pub fn pushAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
+pub fn push(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
     assert(local.pop_flags & stackFlag(field) == 0);
 
     const arena = local.frameArena();
@@ -572,18 +572,14 @@ pub fn pushAttr(comptime field: StackField, value: @FieldType(Attribute, @tagNam
     local.stacks.prepend(field, node);
 }
 
-pub fn popAttr(comptime field: StackField) void {
+pub fn pop(comptime field: StackField) void {
     assert(local.pop_flags & stackFlag(field) == 0);
 
     _ = local.stacks.pop(field) orelse unreachable;
 }
 
-pub fn popAttrs(comptime fields: []const StackField) void {
-    inline for (fields) |field| local.popAttr(field);
-}
-
 pub fn nextAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
-    pushAttr(field, value);
+    push(field, value);
 
     local.pop_flags |= stackFlag(field);
 }
