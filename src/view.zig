@@ -741,7 +741,7 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
 
     assert(meta.activeTag(animation.motion) == tag);
 
-    comptime switch (tag) {
+    switch (tag) {
         .spring => {
             const velocity = animation.motion.spring.velocity;
 
@@ -757,7 +757,7 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
                 spring.velocity = 0;
             }
         },
-    };
+    }
 
     return animation.current;
 }
