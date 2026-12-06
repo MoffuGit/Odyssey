@@ -19,6 +19,7 @@ const datastruct = @import("../datastruct.zig");
 const HashTable = datastruct.HashTable;
 const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
+const queue = datastruct.queue;
 const Key = datastruct.slotmap.Key;
 const global = @import("../global.zig");
 const scheduler = @import("../scheduler.zig");
@@ -31,12 +32,25 @@ const log = std.log.scoped(.scanner);
 
 pub var scanner: Scanner = undefined;
 
+var epoch: u64 = 0;
+
+threadlocal var local: struct {
+    epoch: u64 = 0,
+    producer: ?Messages.Producer = null,
+} = .{};
+
+const MESSAGE_QUEUE_SIZE = 4096;
+const MESSAGES_PER_WAKEUP = 64 * 1024;
+
+const Messages = queue.Mpsc(Message);
+
 const Scanner = struct {
     arena: heap.ArenaAllocator,
     chunks: ChunkAllocator,
 
-    mutex: Io.Mutex,
     worktrees: HashTable(Key, Worktree, Key.Context),
+    messages: Messages,
+    deferred: std.ArrayList(Message),
 
     waker: async.Waker,
     waker_c: async.Completion,
@@ -47,12 +61,13 @@ const Scanner = struct {
 
 pub fn init() !void {
     scanner = .{
-        .mutex = .init,
         .last_update = .init(Timestamp.now(global.io, .real).toMilliseconds()),
         .stopped = .init(false),
-        .chunks = .initThreadSafe(global.gpa, global.io),
+        .chunks = .init(global.gpa),
         .arena = .init(global.gpa),
         .worktrees = undefined,
+        .messages = undefined,
+        .deferred = .empty,
         .waker = undefined,
         .waker_c = .noop,
     };
@@ -62,6 +77,9 @@ pub fn init() !void {
     const arena = scanner.arena.allocator();
 
     try scanner.worktrees.init(64, .{}, arena);
+    scanner.messages = try .init(global.cpu_count, MESSAGE_QUEUE_SIZE, arena);
+
+    epoch += 1;
 
     scanner.waker = try async.await(&scanner.waker_c, wakeupCallback);
 }
@@ -72,6 +90,7 @@ pub fn deinit() void {
         worktree.deinit();
     }
 
+    scanner.deferred.deinit(global.gpa);
     scanner.waker.deinit();
     scanner.chunks.deinit();
     scanner.arena.deinit();
@@ -84,19 +103,31 @@ pub fn stop() void {
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
     res catch unreachable;
 
-    const chunks = scanner.chunks.threadSafeAllocator();
+    const chunks = scanner.chunks.allocator();
 
+    // Tasks send their entries before they finish, so reading the task counts
+    // first and draining after leaves no message behind for an idle scan.
     var iter = scanner.worktrees.iterator();
     while (iter.next()) |worktree| {
-        const task_count, const generation = blk: {
-            scanner.mutex.lockUncancelable(global.io);
-            defer scanner.mutex.unlock(global.io);
+        if (worktree.scan) |scan| scan.seen_task_count = scan.task_count.load(.acquire);
+    }
 
-            break :blk .{ worktree.task_count, worktree.generation };
-        };
+    const drained = drainMessages();
+    if (!drained) scanner.waker.wake() catch {};
 
-        if (worktree.stopped.load(.monotonic)) {
-            if (task_count == 0) {
+    iter = scanner.worktrees.iterator();
+    while (iter.next()) |worktree| {
+        if (worktree.scan) |scan| {
+            if (drained and scan.seen_task_count == 0) {
+                scan.deinit();
+                worktree.scan = null;
+            }
+        }
+
+        const idle = worktree.scan == null;
+
+        if (worktree.stopped) {
+            if (idle) {
                 iter.remove();
                 worktree.deinit();
                 chunks.destroy(worktree);
@@ -104,22 +135,108 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
             continue;
         }
 
-        if (generation == worktree.last_generation) continue;
+        const status: Status = if (idle) .idle else .scanning;
+        if (worktree.generation == worktree.last_generation and status == worktree.last_status) continue;
 
-        worktree.last_generation = generation;
+        worktree.last_generation = worktree.generation;
+        worktree.last_status = status;
 
         core.pushEvent(.{ .worktree = .{
             .key = worktree.key,
-            .generation = generation,
-            .status = if (task_count == 0) .idle else .scanning,
+            .generation = worktree.generation,
+            .status = status,
         } });
     }
 
     return true;
 }
 
+fn drainMessages() bool {
+    var buffer: [256]Message = undefined;
+    var popped: usize = 0;
+
+    while (popped < MESSAGES_PER_WAKEUP) {
+        const count = scanner.messages.pop(&buffer);
+        if (count == 0) {
+            // A parent sends its entries before it pushes its children, so a
+            // message still waiting here lost its directory to a failed insert.
+            scanner.deferred.clearRetainingCapacity();
+            return true;
+        }
+        popped += count;
+
+        var cache: Cache = .{};
+        for (buffer[0..count]) |msg| {
+            if (!insertMessage(&msg, &cache)) {
+                scanner.deferred.append(global.gpa, msg) catch |err| {
+                    log.err("Scanner defer err={}", .{err});
+                };
+            }
+        }
+
+        var progress = true;
+        while (progress and scanner.deferred.items.len > 0) {
+            progress = false;
+            cache = .{};
+
+            var kept: usize = 0;
+            for (scanner.deferred.items) |msg| {
+                if (insertMessage(&msg, &cache)) {
+                    progress = true;
+                } else {
+                    scanner.deferred.items[kept] = msg;
+                    kept += 1;
+                }
+            }
+            scanner.deferred.shrinkRetainingCapacity(kept);
+        }
+    }
+
+    return false;
+}
+
+const Cache = struct {
+    dir: ?*const ChunkedPath = null,
+    parent: ChunkedPath = undefined,
+    missing: ?*const ChunkedPath = null,
+};
+
+/// Returns false while the message's directory has no entry yet, which
+/// happens when a child's entries arrive through another producer before
+/// its parent's.
+fn insertMessage(msg: *const Message, cache: *Cache) bool {
+    const worktree = scanner.worktrees.get(msg.worktree) orelse return true;
+    if (worktree.stopped) return true;
+
+    if (cache.dir != msg.dir or msg.suffix == null) {
+        if (cache.missing == msg.dir) return false;
+
+        const dir = worktree.entries.get_mut(msg.dir.*) orelse {
+            cache.missing = msg.dir;
+            return false;
+        };
+
+        if (msg.suffix == null) dir.meta.state = .loaded;
+        cache.* = .{ .dir = msg.dir, .parent = dir.path };
+    }
+
+    worktree.generation += 1;
+
+    const suffix = msg.suffix orelse return true;
+
+    const path = cache.parent.extend(suffix, 1, worktree.chunks.allocator()) catch |err| {
+        log.err("Scanner insert err={}", .{err});
+        return true;
+    };
+    worktree.insert(path, msg.meta) catch |err| {
+        log.err("Scanner insert err={}", .{err});
+    };
+
+    return true;
+}
+
 pub fn open(key: Key, abs_path: []const u8) !void {
-    const chunks = scanner.chunks.threadSafeAllocator();
+    const chunks = scanner.chunks.allocator();
 
     const worktree = try chunks.create(Worktree);
     errdefer chunks.destroy(worktree);
@@ -149,14 +266,16 @@ pub fn open(key: Key, abs_path: []const u8) !void {
     var task: ?*Task = null;
 
     if (stat.kind == .directory) {
-        var path = try root.clone(chunks);
-        errdefer path.free(chunks);
+        const scan = try Scan.create(key, worktree.abs_root);
+        errdefer scan.deinit();
 
-        const t = try chunks.create(Task);
+        const arena = scan.arena.allocator();
+
+        const t = try arena.create(Task);
         t.* = .{
-            .worktree = worktree,
+            .scan = scan,
             .kind = .{ .scan_dir = .{
-                .path = path,
+                .path = try root.clone(arena),
                 .shared_fd = null,
                 .ignore = null,
             } },
@@ -164,7 +283,7 @@ pub fn open(key: Key, abs_path: []const u8) !void {
         };
 
         task = t;
-        worktree.task_count = 1;
+        worktree.scan = scan;
     }
 
     scanner.worktrees.insert(key, worktree);
@@ -177,7 +296,8 @@ pub fn open(key: Key, abs_path: []const u8) !void {
 pub fn close(key: Key) void {
     const worktree = scanner.worktrees.get(key) orelse return;
 
-    worktree.stopped.store(true, .monotonic);
+    worktree.stopped = true;
+    if (worktree.scan) |scan| scan.stopped.store(true, .monotonic);
 
     scanner.waker.wake() catch {};
 }
@@ -187,44 +307,27 @@ fn pushTask(task: *Task) void {
         if (scheduler.push(&task.s_task)) return else |_| {}
     }
 
-    const chunks = scanner.chunks.threadSafeAllocator();
-    if (task.kind.scan_dir.shared_fd) |fd| fd.release(chunks);
-
-    const worktree = task.worktree;
-    task.destroy(chunks);
-    finish(worktree);
+    if (task.kind.scan_dir.shared_fd) |fd| fd.release();
+    finish(task.scan);
 }
 
 fn taskCallback(s_task: *scheduler.Task) void {
     const task: *Task = @fieldParentPtr("s_task", s_task);
-    const chunks = scanner.chunks.threadSafeAllocator();
-    defer task.destroy(chunks);
+    const scan = task.scan;
+    defer finish(scan);
 
-    const dir = task.kind.scan_dir;
-    defer if (dir.shared_fd) |fd| fd.release(chunks);
+    const dir = &task.kind.scan_dir;
+    defer if (dir.shared_fd) |fd| fd.release();
 
-    const worktree = task.worktree;
+    if (scanner.stopped.load(.acquire) or scan.stopped.load(.monotonic)) return;
 
-    if (scanner.stopped.load(.acquire) or worktree.stopped.load(.monotonic)) {
-        return finish(worktree);
-    }
-
-    scanDir(worktree, &dir.path, dir.shared_fd, dir.ignore) catch |err| {
+    scanDir(scan, &dir.path, dir.shared_fd, dir.ignore) catch |err| {
         log.err("Scanner err={}", .{err});
-        finish(worktree);
     };
 }
 
-fn finish(worktree: *Worktree) void {
-    const idle = blk: {
-        scanner.mutex.lockUncancelable(global.io);
-        defer scanner.mutex.unlock(global.io);
-
-        worktree.task_count -= 1;
-        worktree.generation += 1;
-
-        break :blk worktree.task_count == 0;
-    };
+fn finish(scan: *Scan) void {
+    const idle = scan.task_count.fetchSub(1, .release) == 1;
 
     notify(idle);
 }
@@ -241,13 +344,30 @@ fn notify(idle: bool) void {
     scanner.waker.wake() catch {};
 }
 
+fn send(messages: []const Message) !void {
+    if (local.epoch != epoch or local.producer == null) {
+        local = .{
+            .epoch = epoch,
+            .producer = scanner.messages.register() orelse return error.TooManyProducers,
+        };
+    }
+
+    const producer = &local.producer.?;
+
+    const sent = producer.tryPushMany(messages);
+    if (sent < messages.len) {
+        scanner.waker.wake() catch {};
+        producer.pushMany(messages[sent..]);
+    }
+}
+
 fn scanDir(
-    worktree: *Worktree,
+    scan: *Scan,
     dir_path: *const ChunkedPath,
     shared_fd: ?*SharedFd,
     ignore: ?*const IgnoreNode,
 ) !void {
-    const chunks = scanner.chunks.threadSafeAllocator();
+    const arena = scan.arena.allocator();
 
     const temp = global.tarena();
     defer global.treset();
@@ -255,8 +375,6 @@ fn scanDir(
     var buffer: [64 * 1024]u8 align(8) = undefined;
     var tasks: SinglyLinkedList(scheduler.Task) = .empty;
     var count: u32 = 0;
-
-    errdefer while (tasks.pop()) |t| @as(*Task, @fieldParentPtr("s_task", t)).destroy(chunks);
 
     const dir = blk: {
         if (shared_fd) |fd| {
@@ -270,7 +388,7 @@ fn scanDir(
 
         break :blk try Io.Dir.cwd().openDir(
             global.io,
-            worktree.abs_root,
+            scan.abs_root,
             .{ .follow_symlinks = false, .iterate = true },
         );
     };
@@ -278,8 +396,6 @@ fn scanDir(
 
     var effective_ignore: ?*const IgnoreNode = ignore;
     if (dir.readFile(global.io, ".gitignore", &buffer) catch null) |src| {
-        const arena = worktree.arena.allocator();
-
         const node = try arena.create(IgnoreNode);
         node.* = .{
             .parent = ignore,
@@ -298,22 +414,30 @@ fn scanDir(
     var path_buf: [MAX_PATH_LEN]u8 = undefined;
     const dir_len = dir_path.read(&path_buf);
 
-    var entries: SinglyLinkedList(EntryData) = .empty;
+    var messages: std.ArrayList(Message) = .empty;
+    try messages.append(temp, .{
+        .worktree = scan.worktree,
+        .dir = dir_path,
+        .suffix = null,
+        .meta = undefined,
+    });
 
     while (try walker.next()) |entry| {
         const name = entry.name;
         const len = dir_len + 1 + name.len;
         path_buf[dir_len] = '/';
         @memcpy(path_buf[dir_len + 1 .. len], name);
-        const suffix = path_buf[dir_len..len];
         const is_dir = entry.kind == .directory;
         const is_hidden = name.len > 0 and name[0] == '.';
 
         const ignored = isIgnored(effective_ignore, path_buf[0..len], name, is_dir);
 
-        const data = try temp.create(EntryData);
-        data.* = .{
-            .suffix = try temp.dupe(u8, suffix),
+        const suffix = try arena.dupe(u8, path_buf[dir_len..len]);
+
+        try messages.append(temp, .{
+            .worktree = scan.worktree,
+            .dir = dir_path,
+            .suffix = suffix,
             .meta = .{
                 .state = blk: {
                     if (is_dir) {
@@ -327,21 +451,16 @@ fn scanDir(
                 .hidden = is_hidden,
                 .ignored = ignored,
             },
-        };
-        entries.append(data);
+        });
 
         if (is_dir and !(is_hidden or ignored)) {
-            const extended = try dir_path.extend(suffix, 1, temp);
-            var path = try extended.clone(chunks);
-            errdefer path.free(chunks);
-
-            const task = try chunks.create(Task);
+            const task = try arena.create(Task);
             task.* = .{
-                .worktree = worktree,
+                .scan = scan,
                 .s_task = .{ .callback = taskCallback },
                 .kind = .{ .scan_dir = .{
                     .shared_fd = null,
-                    .path = path,
+                    .path = try dir_path.extend(suffix, 1, arena),
                     .ignore = effective_ignore,
                 } },
             };
@@ -351,48 +470,63 @@ fn scanDir(
         }
     }
 
-    const shared: ?*SharedFd = if (count > 0) try chunks.create(SharedFd) else null;
+    const shared: ?*SharedFd = if (count > 0) try arena.create(SharedFd) else null;
 
-    var inserted = true;
-    const idle = blk: {
-        scanner.mutex.lockUncancelable(global.io);
-        defer scanner.mutex.unlock(global.io);
-
-        worktree.task_count -= 1;
-        worktree.generation += 1;
-
-        if (!worktree.stopped.load(.monotonic)) {
-            worktree.insertChildren(dir_path, &entries) catch |err| {
-                log.err("Scanner insert path=\"{s}\" err={}", .{ path_buf[0..dir_len], err });
-                inserted = false;
-            };
-        } else inserted = false;
-
-        if (inserted) worktree.task_count += count;
-
-        break :blk worktree.task_count == 0;
-    };
+    try send(messages.items);
 
     if (shared) |fd| {
-        if (inserted) {
-            fd.* = .{ .dir = dir, .refs = .init(count) };
+        fd.* = .{ .dir = dir, .refs = .init(count) };
 
-            while (tasks.pop()) |t| {
-                const task: *Task = @fieldParentPtr("s_task", t);
-                task.kind.scan_dir.shared_fd = fd;
-                pushTask(task);
-            }
-        } else {
-            chunks.destroy(fd);
-            dir.close(global.io);
-            while (tasks.pop()) |t| @as(*Task, @fieldParentPtr("s_task", t)).destroy(chunks);
+        _ = scan.task_count.fetchAdd(count, .monotonic);
+
+        while (tasks.pop()) |t| {
+            const task: *Task = @fieldParentPtr("s_task", t);
+            task.kind.scan_dir.shared_fd = fd;
+            pushTask(task);
         }
     } else {
         dir.close(global.io);
     }
-
-    notify(idle);
 }
+
+const Message = struct {
+    worktree: Key,
+    dir: *const ChunkedPath,
+    suffix: ?[]const u8,
+    meta: Meta,
+};
+
+const Scan = struct {
+    arena: heap.ArenaAllocator,
+    worktree: Key,
+    abs_root: []const u8,
+    task_count: atomic.Value(u64),
+    seen_task_count: u64,
+    stopped: atomic.Value(bool),
+
+    fn create(worktree: Key, abs_root: []const u8) !*Scan {
+        var arena: heap.ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        const scan = try arena.allocator().create(Scan);
+        scan.* = .{
+            .arena = undefined,
+            .worktree = worktree,
+            .abs_root = try arena.allocator().dupe(u8, abs_root),
+            .task_count = .init(1),
+            .seen_task_count = 1,
+            .stopped = .init(false),
+        };
+        scan.arena = arena;
+
+        return scan;
+    }
+
+    fn deinit(self: *Scan) void {
+        var arena = self.arena;
+        arena.deinit();
+    }
+};
 
 pub const Status = enum {
     scanning,
@@ -431,32 +565,31 @@ pub const Worktree = struct {
 
     key: Key,
 
-    arena: heap.ArenaAllocator,
     chunks: ChunkAllocator,
     entries: Entries,
     abs_root: []u8,
     root_name: []u8,
     generation: u64,
     last_generation: u64,
+    last_status: ?Status,
     next_entry_id: u64,
-    task_count: u64,
-    stopped: atomic.Value(bool),
+    scan: ?*Scan,
+    stopped: bool,
 
     fn init(self: *Worktree, key: Key, abs_path: []const u8) !void {
         self.* = .{
             .key = key,
-            .arena = .init(global.gpa),
             .chunks = .init(global.gpa),
             .entries = undefined,
             .abs_root = undefined,
             .root_name = undefined,
             .generation = 1,
             .last_generation = 0,
+            .last_status = null,
             .next_entry_id = 0,
-            .task_count = 0,
-            .stopped = .init(false),
+            .scan = null,
+            .stopped = false,
         };
-        errdefer self.arena.deinit();
         errdefer self.chunks.deinit();
 
         const chunks = self.chunks.allocator();
@@ -468,8 +601,8 @@ pub const Worktree = struct {
     }
 
     fn deinit(self: *Worktree) void {
+        if (self.scan) |scan| scan.deinit();
         self.chunks.deinit();
-        self.arena.deinit();
     }
 
     fn insert(self: *Worktree, path: ChunkedPath, meta: Meta) !void {
@@ -480,22 +613,10 @@ pub const Worktree = struct {
         });
         self.next_entry_id += 1;
     }
-
-    fn insertChildren(self: *Worktree, dir_path: *const ChunkedPath, entries: *SinglyLinkedList(EntryData)) !void {
-        const parent = (self.entries.get(dir_path.*) orelse unreachable).path;
-        const paths = self.chunks.allocator();
-
-        while (entries.pop()) |data| {
-            try self.insert(try parent.extend(data.suffix, 1, paths), data.meta);
-        }
-
-        const dir_entry = self.entries.get_mut(dir_path.*) orelse unreachable;
-        dir_entry.meta.state = .loaded;
-    }
 };
 
 const Task = struct {
-    worktree: *Worktree,
+    scan: *Scan,
     kind: union(enum) {
         scan_dir: struct {
             path: ChunkedPath,
@@ -504,11 +625,6 @@ const Task = struct {
         },
     },
     s_task: scheduler.Task,
-
-    fn destroy(self: *Task, chunks: Allocator) void {
-        if (self.kind == .scan_dir) self.kind.scan_dir.path.free(chunks);
-        chunks.destroy(self);
-    }
 };
 
 const IgnoreNode = struct {
@@ -539,24 +655,15 @@ fn isIgnored(
     return false;
 }
 
-const EntryData = struct {
-    suffix: []const u8,
-    meta: Meta,
-    next: ?*EntryData = null,
-};
-
 const SharedFd = struct {
     dir: Io.Dir,
     refs: atomic.Value(u32),
 
-    fn release(self: *SharedFd, alloc: Allocator) void {
+    fn release(self: *SharedFd) void {
         const prev = self.refs.fetchSub(1, .acq_rel);
 
         assert(prev != 0);
-        if (prev == 1) {
-            self.dir.close(global.io);
-            alloc.destroy(self);
-        }
+        if (prev == 1) self.dir.close(global.io);
     }
 };
 
