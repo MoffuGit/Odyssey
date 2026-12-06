@@ -76,7 +76,7 @@ pub fn deinit() void {
     core.chunks.deinit();
 }
 
-pub fn pushEvent(evt: Event) void {
+pub fn pushEvt(evt: Event) void {
     return core.events.push(evt);
 }
 
@@ -110,7 +110,7 @@ pub fn flush() !void {
         switch (cmd.params) {
             .open_worktree => |path| {
                 const key = insert(core.root, .worktree);
-                try thread.pushMessage(.{ .open_worktree = .{ .key = key, .abs_path = path } });
+                try thread.pushMsg(.{ .open_worktree = .{ .key = key, .abs_path = path } });
             },
             .close_worktree => |key| {
                 const entity = core.entities.get(key) orelse continue;
@@ -119,7 +119,7 @@ pub fn flush() !void {
 
                 remove(entity);
 
-                try thread.pushMessage(.{ .close_worktree = key });
+                try thread.pushMsg(.{ .close_worktree = key });
             },
         }
     }
@@ -134,7 +134,7 @@ pub fn worktree(key: Key) ?*const Worktree {
     return core.worktree_cache.get(key);
 }
 
-pub fn pushCommand(params: Params) !void {
+pub fn pushCmd(params: Params) !void {
     const arena = core.frame_arena.allocator();
     const cmd = try arena.create(Command);
 
@@ -282,7 +282,7 @@ test "benchmark: Worktree initial scan" {
     for (0..durations.len) |idx| {
         bench.start(io);
 
-        try pushCommand(.{ .open_worktree = chromium_path });
+        try pushCmd(.{ .open_worktree = chromium_path });
         try flush();
 
         const key = childFromKind(core.root, .worktree).?.key;
@@ -296,7 +296,7 @@ test "benchmark: Worktree initial scan" {
 
         durations[idx] = bench.stop(io);
 
-        try pushCommand(.{ .close_worktree = key });
+        try pushCmd(.{ .close_worktree = key });
         try flush();
     }
 

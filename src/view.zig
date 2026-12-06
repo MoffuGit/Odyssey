@@ -92,7 +92,7 @@ pub const View = struct {
         self.chunks.deinit();
     }
 
-    pub fn pushEvent(self: *View, evt: Event) !void {
+    pub fn pushEvt(self: *View, evt: Event) !void {
         const arena = self.frameArena();
 
         const node = try arena.create(EventNode);
@@ -105,7 +105,7 @@ pub const View = struct {
     pub fn pushColor(self: *View, labels: []const Label, value: [4]f32) !void {
         const arena = self.frameArena();
 
-        const pattern = try arena.create(Color);
+        const color = try arena.create(Color);
 
         const dupe = try arena.dupe(Label, labels);
 
@@ -113,12 +113,12 @@ pub const View = struct {
             dupe[idx] = try arena.dupe(u8, labels[idx]);
         }
 
-        pattern.* = .{
+        color.* = .{
             .labels = dupe,
             .value = value,
         };
 
-        self.theme.patterns.append(pattern);
+        self.theme.colors.append(color);
     }
 
     fn frameArena(self: *View) Allocator {
@@ -153,11 +153,12 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
 
     local.root = box(.{});
 
-    push(.parent, local.root orelse unreachable);
-    push(.width, .fit);
-    push(.height, .fit);
-    push(.font_family, fnt);
-    push(.font_size, 32.0);
+    pushAttr(.parent, local.root orelse unreachable);
+    pushAttr(.width, .fit);
+    pushAttr(.height, .fit);
+    pushAttr(.font_family, fnt);
+    pushAttr(.font_size, 32.0);
+    pushAttr(.label, ROOT_LABEL);
 
     var iter = local.animations.iterator();
     while (iter.next()) |animation| {
@@ -366,6 +367,7 @@ pub fn end() void {
     local.frame += 1;
     local.events = .empty;
     local.theme = .empty;
+    local.labels_cache.reset();
 
     const frame_index = local.frame % local.frame_arenas.len;
 
@@ -568,37 +570,89 @@ pub fn box(opts: Box.Options) *Box {
     return bx;
 }
 
-pub fn push(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
+pub fn pushAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
     assert(local.pop_flags & stackFlag(field) == 0);
 
     const arena = local.frameArena();
 
     const dupe = switch (field) {
-        .label => bkl: {
-            const label = arena.dupe(u8, value) catch @panic("OOM");
-            cacheLabels(label);
-            break :bkl label;
-        },
+        .label => arena.dupe(u8, value) catch @panic("OOM"),
         else => value,
     };
 
     const node = arena.create(Node(field)) catch @panic("OOM");
     node.* = .{ .value = dupe };
     local.stacks.prepend(field, node);
+
+    if (field == .label) cacheLabels(value);
 }
 
-pub fn cacheLabels(label: Label) void {
-    _ = label;
+pub fn cacheLabels(lb: Label) void {
+    const arena = local.frameArena();
+    const t_arena = global.tarena();
+    defer global.treset();
+
+    const is_root = mem.eql(u8, lb, ROOT_LABEL);
+
+    var seed: u64 = 0;
+
+    if (!is_root) {
+        if (local.stacks.get(.labels).head) |node| seed = node.value;
+    }
+
+    var key: u64 = 0;
+
+    if (!is_root and lb.len > 0) key = keyFromString(seed, lb) orelse unreachable;
+
+    pushAttr(.labels, key);
+
+    if (!is_root) {
+        var len: u64 = 0;
+        var label_list: SinglyLinkedList(LabelNode) = .empty;
+
+        if (local.labels_cache.get(key) == null) {
+            var iter = local.stacks.get(.label).iterator();
+
+            while (iter.next()) |node| {
+                if (mem.eql(u8, node.value, ROOT_LABEL)) break;
+
+                const label_node = t_arena.create(LabelNode) catch @panic("OOM");
+                label_node.* = .{ .label = node.value };
+                label_list.append(label_node);
+                len += 1;
+            }
+        }
+
+        var labels = arena.alloc([]const u8, len) catch @panic("OOM");
+        var iter = label_list.iterator();
+
+        var idx: usize = 0;
+        while (iter.next()) |node| : (idx += 1) {
+            labels[idx] = arena.dupe(u8, node.label) catch @panic("OOM");
+        }
+
+        const cache = arena.create(Labels) catch @panic("OOM");
+        cache.* = .{
+            .key = key,
+            .labels = labels,
+        };
+
+        local.labels_cache.insert(key, cache);
+    }
 }
 
-pub fn pop(comptime field: StackField) void {
+pub fn popAttr(comptime field: StackField) void {
     assert(local.pop_flags & stackFlag(field) == 0);
 
     _ = local.stacks.pop(field) orelse unreachable;
 }
 
 pub fn nextAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
-    push(field, value);
+    pushAttr(field, value);
+
+    if (field == .label) {
+        local.pop_flags |= stackFlag(.labels);
+    }
 
     local.pop_flags |= stackFlag(field);
 }
@@ -639,6 +693,10 @@ pub fn fontSize(value: f32) void {
 
 pub fn textColor(value: [4]f32) void {
     nextAttr(.text_color, value);
+}
+
+pub fn label(value: []const u8) void {
+    nextAttr(.label, value);
 }
 
 pub fn textAlign(value: TextAlign) void {
@@ -689,7 +747,7 @@ pub fn col() void {
 }
 
 pub fn row() void {
-    local.nextAttr(.axis, .x);
+    nextAttr(.axis, .x);
 }
 
 pub fn spacer(sizing: Sizing, factor: f32) void {
@@ -777,6 +835,11 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
     return animation.current;
 }
 
+const LabelNode = struct {
+    next: ?*LabelNode = null,
+    label: Label,
+};
+
 const Label = []const u8;
 
 const Labels = struct {
@@ -805,10 +868,10 @@ const Color = struct {
 
 const Theme = struct {
     pub const empty: Theme = .{
-        .patterns = .empty,
+        .colors = .empty,
     };
 
-    patterns: SinglyLinkedList(Color),
+    colors: SinglyLinkedList(Color),
 };
 
 const EventNode = struct {
@@ -883,6 +946,7 @@ pub const Box = struct {
     text_color: [4]f32,
     text_align: TextAlign,
     text_padding: f32,
+    label: u64,
     string: ?[]const u8,
     run: ?font.Run,
     text_dim: font.Dimension,
@@ -920,6 +984,7 @@ pub const Box = struct {
     };
 
     pub const none: Box = .{
+        .label = 0,
         .shift = @splat(0.0),
         .text_dim = .{},
         .scale = 1.0,
@@ -973,6 +1038,7 @@ pub const Box = struct {
         if (view.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
         if (view.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
         if (view.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
+        if (view.stacks.get(.labels).head) |node| self.label = node.value;
 
         const stack_flags: FlagBits = if (view.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
         self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);

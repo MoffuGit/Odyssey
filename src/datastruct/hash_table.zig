@@ -22,7 +22,7 @@ pub fn HashTable(
             self.slots = try alloc.alloc(DoublyLinkedList(V), n);
             errdefer alloc.free(self.slots);
 
-            @memset(self.slots, .empty);
+            self.reset();
         }
 
         pub fn get(self: *@This(), key: K) ?*V {
@@ -48,6 +48,10 @@ pub fn HashTable(
             const value = self.get(key) orelse return null;
             self.slots[self.ctx.hash(key) % self.slots.len].remove(value);
             return value;
+        }
+
+        pub fn reset(self: *@This()) void {
+            @memset(self.slots, .empty);
         }
 
         pub fn deinit(self: *@This(), alloc: Allocator) void {

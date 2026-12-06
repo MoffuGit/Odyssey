@@ -59,7 +59,7 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    pushMessage(.stop) catch unreachable;
+    pushMsg(.stop) catch unreachable;
 
     thread.wakeup.wake() catch {};
 
@@ -107,7 +107,7 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
 
     for (buffer[0..read]) |msg| {
         switch (msg) {
-            .echo => |id| core.pushEvent(.{ .echo = id }),
+            .echo => |id| core.pushEvt(.{ .echo = id }),
             .open_worktree => |data| scanner.open(data.key, data.abs_path) catch |err| {
                 log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
             },
@@ -131,7 +131,7 @@ pub fn wakeup() !void {
     try thread.wakeup.wake();
 }
 
-pub fn pushMessage(msg: Message) !void {
+pub fn pushMsg(msg: Message) !void {
     const chunks = thread.thread_safe_chunks.threadSafeAllocator();
 
     const dupe: Message = switch (msg) {

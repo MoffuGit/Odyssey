@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     try app.init();
     defer app.deinit();
 
-    try app.pushCommand(.open_window);
+    try app.pushCmd(.open_window);
 
     try app.run();
 }

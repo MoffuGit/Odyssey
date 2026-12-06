@@ -90,11 +90,11 @@ pub fn display() !void {
         switch (evt.data) {
             .window_update => |update| {
                 if (update.type == .window_close) {
-                    try pushCommand(.{ .close_window = window_state.cfg_id });
+                    try pushCmd(.{ .close_window = window_state.cfg_id });
                 }
             },
             .mouse_button => |data| {
-                try window_state.view.pushEvent(.{ .mouse_button = data });
+                try window_state.view.pushEvt(.{ .mouse_button = data });
             },
             else => {},
         }
@@ -222,23 +222,24 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.background(.{ 0.0118, 0.00784, 0.00784, 1.0 });
             view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
             view.textAlign(.right);
+            view.label("test_label");
 
-            view.push(.parent, view.box(.{}));
+            view.pushAttr(.parent, view.box(.{}));
             view.spacer(.grow, 1.0);
 
             defer {
                 view.spacer(.grow, 1.0);
-                view.pop(.parent);
+                view.popAttr(.parent);
             }
 
             view.col();
 
-            view.push(.parent, view.box(.{}));
+            view.pushAttr(.parent, view.box(.{}));
             view.spacer(.grow, 1.0);
 
             defer {
                 view.spacer(.grow, 1.0);
-                view.pop(.parent);
+                view.popAttr(.parent);
             }
 
             view.size(.{ .text = 100.0 });
@@ -354,7 +355,7 @@ pub fn renderWindow(window_state: *WindowState) !void {
     }
 }
 
-pub fn pushCommand(cmd: Command) !void {
+pub fn pushCmd(cmd: Command) !void {
     const arena = app.frame_arena.allocator();
     const node = try arena.create(CommandNode);
     node.* = .{
