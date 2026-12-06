@@ -26,6 +26,8 @@ const global = @import("global.zig");
 
 const log = std.log.scoped(.view);
 
+const ROOT_LABEL: Label = "__root";
+
 threadlocal var local: *View = undefined;
 
 pub const View = struct {
@@ -40,6 +42,8 @@ pub const View = struct {
     frame_arenas: [2]heap.ArenaAllocator,
 
     theme: Theme,
+
+    labels_cache: HashTable(u64, Labels, Labels.Context),
 
     stacks: Stacks,
     pop_flags: u64,
@@ -59,6 +63,7 @@ pub const View = struct {
             .events = .empty,
             .mouse = @splat(0.0),
             .box_cache = undefined,
+            .labels_cache = undefined,
             .animation_cache = undefined,
             .arena = .init(global.gpa),
             .root = null,
@@ -78,6 +83,7 @@ pub const View = struct {
 
         try self.box_cache.init(2048, .{}, arena);
         try self.animation_cache.init(2048, .{}, arena);
+        try self.labels_cache.init(1024, .{}, arena);
     }
 
     pub fn deinit(self: *View) void {
@@ -96,12 +102,12 @@ pub const View = struct {
         self.events.append(node);
     }
 
-    pub fn pushColor(self: *View, labels: []const []const u8, value: [4]f32) !void {
+    pub fn pushColor(self: *View, labels: []const Label, value: [4]f32) !void {
         const arena = self.frameArena();
 
         const pattern = try arena.create(Color);
 
-        const dupe = try arena.dupe([]const u8, labels);
+        const dupe = try arena.dupe(Label, labels);
 
         for (0..labels.len) |idx| {
             dupe[idx] = try arena.dupe(u8, labels[idx]);
@@ -567,9 +573,22 @@ pub fn push(comptime field: StackField, value: @FieldType(Attribute, @tagName(fi
 
     const arena = local.frameArena();
 
+    const dupe = switch (field) {
+        .label => bkl: {
+            const label = arena.dupe(u8, value) catch @panic("OOM");
+            cacheLabels(label);
+            break :bkl label;
+        },
+        else => value,
+    };
+
     const node = arena.create(Node(field)) catch @panic("OOM");
-    node.* = .{ .value = value };
+    node.* = .{ .value = dupe };
     local.stacks.prepend(field, node);
+}
+
+pub fn cacheLabels(label: Label) void {
+    _ = label;
 }
 
 pub fn pop(comptime field: StackField) void {
@@ -758,10 +777,29 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
     return animation.current;
 }
 
+const Label = []const u8;
+
+const Labels = struct {
+    next: ?*Labels = null,
+    prev: ?*Labels = null,
+
+    labels: []Label,
+    key: u64,
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, labels: *Labels) bool {
+            return labels.key == k;
+        }
+    };
+};
+
 const Color = struct {
     next: ?*Color = null,
 
-    labels: [][]const u8,
+    labels: []Label,
     value: [4]f32,
 };
 
@@ -810,6 +848,9 @@ pub const Attribute = union(enum) {
     scale: f32,
     shift_x: f32,
     shift_y: f32,
+    context: u64,
+    labels: u64,
+    label: []const u8,
 };
 
 const Stacks = TaggedLinkedList(Attribute);
