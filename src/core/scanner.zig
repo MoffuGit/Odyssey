@@ -10,8 +10,6 @@ const builtin = @import("builtin");
 const GitIgnore = @import("zlob").GitIgnore;
 
 const async = @import("../async.zig");
-const attr = @import("../attr.zig");
-const BulkAttr = attr.BulkAttr;
 const ChunkAllocator = @import("../chunk_allocator.zig");
 const ChunkedPath = @import("../chunked_path.zig");
 const RANGE_NODE_SIZE = ChunkedPath.RANGE_NODE_SIZE;
@@ -28,6 +26,7 @@ const global = @import("../global.zig");
 const scheduler = @import("../scheduler.zig");
 const Task = scheduler.Task;
 const thread = @import("thread.zig");
+const Walker = @import("darwin.zig");
 
 const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
 
@@ -364,7 +363,7 @@ pub const Worktree = struct {
         defer global.treset();
 
         const arena = self.arena.allocator();
-        var buffer: [64 * 1024]u8 = undefined;
+        var buffer: [64 * 1024]u8 align(8) = undefined;
         var tasks: SinglyLinkedList(Task) = .empty;
         var count: u32 = 0;
 
@@ -405,7 +404,7 @@ pub const Worktree = struct {
             }
         }
 
-        var bulk = BulkAttr.init(dir.handle, &buffer, .{
+        var walker = Walker.init(dir.handle, &buffer, .{
             .size = true,
             .mtime = true,
             .inode = true,
@@ -416,7 +415,7 @@ pub const Worktree = struct {
 
         var entries: SinglyLinkedList(EntryData) = .empty;
 
-        while (try bulk.next()) |entry| {
+        while (try walker.next()) |entry| {
             const name = entry.name;
             const len = dir_len + 1 + name.len;
             path_buf[dir_len] = '/';
@@ -589,4 +588,54 @@ const SharedFd = struct {
             alloc.destroy(self);
         }
     }
+};
+
+pub const Mask = packed struct(u32) {
+    size: bool = false,
+    mtime: bool = false,
+    atime: bool = false,
+    ctime: bool = false,
+    /// Creation (birth) time. Not available on all filesystems.
+    btime: bool = false,
+    inode: bool = false,
+    nlink: bool = false,
+    /// Permission bits (mode & 0o7777). File type comes from `Entry.kind`.
+    mode: bool = false,
+    uid: bool = false,
+    gid: bool = false,
+    _reserved: u22 = 0,
+
+    pub const none: Mask = .{};
+    pub const all: Mask = .{
+        .size = true,
+        .mtime = true,
+        .atime = true,
+        .ctime = true,
+        .btime = true,
+        .inode = true,
+        .nlink = true,
+        .mode = true,
+        .uid = true,
+        .gid = true,
+    };
+};
+
+pub const Metadata = struct {
+    size: u64 = 0,
+    mtime_ns: i64 = 0,
+    atime_ns: i64 = 0,
+    ctime_ns: i64 = 0,
+    btime_ns: i64 = 0,
+    inode: u64 = 0,
+    nlink: u32 = 0,
+    mode: u32 = 0,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    valid: Mask = .{},
+};
+
+pub const RawEntry = struct {
+    name: []const u8,
+    kind: Io.File.Kind,
+    meta: Metadata,
 };
