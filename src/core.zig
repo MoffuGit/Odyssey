@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const heap = std.heap;
 const Io = std.Io;
 const testing = std.testing;
+const assert = std.debug.assert;
 
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
@@ -186,6 +187,26 @@ fn childFromKind(parent: *Entity, kind: EntityKind) ?*Entity {
 
     return null;
 }
+
+fn childsFromKind(parent: *Entity, kind: EntityKind, arena: Allocator) !SinglyLinkedList(EntityNode) {
+    var childs: SinglyLinkedList(EntityNode) = .empty;
+
+    var iter = parent.childrens.iterator();
+    while (iter.next()) |child| {
+        if (child.kind == kind) {
+            const node = try arena.create(EntityNode);
+            node.* = .{ .entity = child };
+            childs.append(node);
+        }
+    }
+
+    return childs;
+}
+
+const EntityNode = struct {
+    next: ?*EntityNode = null,
+    entity: *Entity,
+};
 
 pub const Event = union(enum) {
     echo: u64,
