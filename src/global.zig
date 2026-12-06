@@ -61,7 +61,7 @@ pub fn treset() void {
 
 const TempStorage = struct {
     pub const @"test": TempStorage = .{
-        .arena = .init(testing.allocator),
+        .arena = .init(std.heap.page_allocator),
     };
 
     arena: ArenaAllocator,

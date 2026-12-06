@@ -17,8 +17,8 @@ pub const MemMapRng = struct {
 pub const MemMap = struct {
     ranges: linked_list.SinglyLinkedList(MemMapRng) = .empty,
 
-    pub fn push(self: *MemMap, vaddr_range: [2]u64, base: *anyopaque, alloc: Allocator) !void {
-        const range = try alloc.create(MemMapRng);
+    pub fn push(self: *MemMap, vaddr_range: [2]u64, base: *anyopaque, arena: Allocator) !void {
+        const range = try arena.create(MemMapRng);
         range.* = .{ .base = @ptrCast(base), .vaddr_range = vaddr_range };
 
         self.ranges.append(range);
@@ -52,8 +52,8 @@ pub const MemMap = struct {
         return dest_vaddr - range[0];
     }
 
-    pub fn slice(self: *const MemMap, range: [2]u64, alloc: Allocator) ![]u8 {
-        const buffer = try alloc.alloc(u8, rng.dim(range));
+    pub fn slice(self: *const MemMap, range: [2]u64, arena: Allocator) ![]u8 {
+        const buffer = try arena.alloc(u8, rng.dim(range));
         _ = self.read(range, buffer);
         return buffer;
     }

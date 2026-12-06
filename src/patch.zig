@@ -12,6 +12,7 @@ const datastruct = @import("datastruct.zig");
 const mem_map = datastruct.mem_map;
 const MemMap = mem_map.MemMap;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
+const global = @import("global.zig");
 const math = @import("math.zig");
 const rng = math.rng;
 
@@ -36,8 +37,8 @@ pub const Patch = struct {
 pub const PatchList = struct {
     list: SinglyLinkedList(Patch) = .empty,
 
-    pub fn push(self: *PatchList, range: [2]u64, replace: []u8, alloc: Allocator) !void {
-        const patch = try alloc.create(Patch);
+    pub fn push(self: *PatchList, range: [2]u64, replace: []u8, arena: Allocator) !void {
+        const patch = try arena.create(Patch);
         patch.* = .{
             .range = range,
             .replace = replace,
@@ -62,8 +63,8 @@ pub const LineMap = struct {
     lines: SinglyLinkedList(Line) = .empty,
     total: u64 = 0,
 
-    pub fn push(self: *LineMap, line: Line, alloc: Allocator) !void {
-        const l = try alloc.create(Line);
+    pub fn push(self: *LineMap, line: Line, arena: Allocator) !void {
+        const l = try arena.create(Line);
         l.* = line;
 
         self.total += rng.dim(l.range);
@@ -131,18 +132,16 @@ pub const Patched = struct {
     memmap: MemMap,
     size: u64,
 
-    pub fn init(buffer: []u8, info: Info, patch_list: PatchList, alloc: Allocator) !Patched {
+    pub fn init(buffer: []u8, info: Info, patch_list: PatchList, arena: Allocator) !Patched {
         var last_memmap: MemMap = .{};
         var last_linemap: LineMap = .{};
         var last_size: u64 = buffer.len;
 
-        try last_memmap.push(.{ 0, buffer.len }, buffer.ptr, alloc);
-        try last_linemap.push(Line.new(info.line_ranges, .{ 1, info.line_count + 1 }, 0), alloc);
+        try last_memmap.push(.{ 0, buffer.len }, buffer.ptr, arena);
+        try last_linemap.push(Line.new(info.line_ranges, .{ 1, info.line_count + 1 }, 0), arena);
 
-        const patched_buffer = try alloc.alloc(u8, 1024);
-        defer alloc.free(patched_buffer);
-        var fixed = heap.FixedBufferAllocator.init(patched_buffer);
-        const temp = fixed.allocator();
+        const t_arena = global.tarena();
+        defer global.treset();
 
         var iter = patch_list.list.iterator();
         while (iter.next()) |patch| {
@@ -160,7 +159,7 @@ pub const Patched = struct {
                 const range_x_post: [2]u64 = rng.intersect(post_range, range);
 
                 if (!rng.empty(range_x_pre)) {
-                    try next_memmap.push(range_x_pre, map.base + (range_x_pre[0] - range[0]), temp);
+                    try next_memmap.push(range_x_pre, map.base + (range_x_pre[0] - range[0]), t_arena);
                 }
 
                 if (!rng.empty(range_x_post)) {
@@ -171,7 +170,7 @@ pub const Patched = struct {
                     try next_memmap.push(
                         range_x_post_shifted,
                         map.base + (range_x_post[0] - range[0]),
-                        temp,
+                        t_arena,
                     );
                 }
             }
@@ -180,7 +179,7 @@ pub const Patched = struct {
                 try next_memmap.push(
                     .{ patch.range[0], patch.range[0] + patch.replace.len },
                     patch.replace.ptr,
-                    temp,
+                    t_arena,
                 );
             }
 
@@ -200,7 +199,7 @@ pub const Patched = struct {
 
             for (patch.replace, 0..) |c, idx| {
                 if (c == '\n') {
-                    const new_range_node = try temp.create(RangeNode);
+                    const new_range_node = try t_arena.create(RangeNode);
                     new_range_node.* = .{ .range = .{ last_line_start_off, idx } };
                     replace_line_range.append(new_range_node);
 
@@ -210,7 +209,7 @@ pub const Patched = struct {
                 }
             }
 
-            const new_range_node = try temp.create(RangeNode);
+            const new_range_node = try t_arena.create(RangeNode);
             new_range_node.* = .{ .range = .{ last_line_start_off, patch.replace.len } };
             replace_line_range.append(new_range_node);
 
@@ -230,7 +229,7 @@ pub const Patched = struct {
                             range_x_pre,
                             line.delta,
                         ),
-                        temp,
+                        t_arena,
                     );
                 }
 
@@ -246,12 +245,12 @@ pub const Patched = struct {
                             range_x_post_shifted,
                             line.delta + size_delta,
                         ),
-                        temp,
+                        t_arena,
                     );
                 }
             }
 
-            const affected_lines_ranges = try temp.alloc([2]u64, replaced_lines_count);
+            const affected_lines_ranges = try t_arena.alloc([2]u64, replaced_lines_count);
             var affected_idx: u64 = 0;
             var range_iter = replace_line_range.iterator();
 
@@ -282,7 +281,7 @@ pub const Patched = struct {
                     .{ replaced_lines_range[0], replaced_lines_range[0] + replaced_lines_count },
                     0,
                 ),
-                temp,
+                t_arena,
             );
 
             last_memmap = next_memmap;
@@ -295,7 +294,7 @@ pub const Patched = struct {
 
         var memmap_iter = last_memmap.ranges.iterator();
         while (memmap_iter.next()) |map| {
-            try res_memmap.push(map.vaddr_range, map.base, alloc);
+            try res_memmap.push(map.vaddr_range, map.base, arena);
         }
 
         var linemap_iter = last_linemap.lines.iterator();
@@ -303,7 +302,7 @@ pub const Patched = struct {
         while (linemap_iter.next()) |map| {
             try res_linemap.push(
                 .{ .delta = map.delta, .range = map.range, .memmap_ranges = map.memmap_ranges },
-                alloc,
+                arena,
             );
         }
 

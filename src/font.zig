@@ -147,7 +147,7 @@ pub fn run(key: u64, str: []const u8) !Run {
 
     const arena = cache.arena.allocator();
 
-    const temp = global.tarena();
+    const t_arena = global.tarena();
     defer global.treset();
 
     var temp_pieces: SinglyLinkedList(PieceNode) = .empty;
@@ -175,7 +175,7 @@ pub fn run(key: u64, str: []const u8) !Run {
                 .descent = font.metrics.descent,
             };
 
-            const node = try temp.create(PieceNode);
+            const node = try t_arena.create(PieceNode);
             node.* = .{ .piece = piece };
             temp_pieces.append(node);
             count += 1;
@@ -209,13 +209,13 @@ pub fn getGlyph(tag: Tag, index: u16, font_size: f32) !Glyph {
 
     const arena = cache.arena.allocator();
 
-    const temp = global.tarena();
+    const t_arena = global.tarena();
     defer global.treset();
 
     const scale = font.scale(font_size);
     var buffer: std.ArrayList(u8) = .empty;
     const bitmap = try font.ttf.glyphBitmap(
-        temp,
+        t_arena,
         &buffer,
         @fromBackingInt(index),
         scale,

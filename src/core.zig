@@ -264,6 +264,7 @@ test "benchmark: Worktree initial scan" {
     const io = threaded.io();
 
     try global.init(gpa, io);
+    defer global.deinit();
 
     try init();
     defer deinit();
