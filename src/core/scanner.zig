@@ -23,7 +23,6 @@ const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
 const global = @import("../global.zig");
 const scheduler = @import("../scheduler.zig");
-const thread = @import("thread.zig");
 const Walker = @import("darwin.zig");
 
 const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
@@ -132,7 +131,9 @@ pub fn close(key: Key) void {
     scanner.waker.wake() catch {};
 }
 
-fn finishTask(worktree: *Worktree) void {
+fn finishTask(worktree: *Worktree, task: *Task) void {
+    task.destroy();
+
     const idle = worktree.task_count.fetchSub(1, .release) == 1;
     if (!idle) {
         const now = Timestamp.now(global.io, .real).toMilliseconds();
@@ -154,8 +155,7 @@ fn pushTask(worktree: *Worktree, task: *Task) void {
         } else |_| {}
     }
 
-    task.destroy();
-    finishTask(worktree);
+    finishTask(worktree, task);
 }
 
 fn taskCallback(s_task: *scheduler.Task) void {
@@ -167,8 +167,7 @@ fn taskCallback(s_task: *scheduler.Task) void {
 
         break :blk scanner.worktrees.get(task.key) orelse unreachable;
     };
-    defer finishTask(worktree);
-    defer task.destroy();
+    defer finishTask(worktree, task);
 
     if (scanner.stopped.load(.acquire) or worktree.stopped.load(.monotonic)) return;
 
@@ -585,8 +584,6 @@ const SharedFd = struct {
     }
 };
 
-/// Which `RawEntry.meta` fields the walker reads; the others stay zero
-/// (`atime` stays null). `meta.kind` is always read.
 pub const Mask = struct {
     size: bool = false,
     mtime: bool = false,
@@ -599,8 +596,6 @@ pub const Mask = struct {
 };
 
 pub const RawEntry = struct {
-    /// The directory path given to the walker joined with `name`. Points into
-    /// the walker and stays valid until its next call to `next`.
     path: []const u8,
     name: []const u8,
     meta: File.Stat,
