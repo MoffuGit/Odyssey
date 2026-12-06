@@ -9,24 +9,25 @@ const builtin = @import("builtin");
 
 const GitIgnore = @import("zlob").GitIgnore;
 
-const async = @import("async.zig");
-const attr = @import("attr.zig");
+const async = @import("../async.zig");
+const attr = @import("../attr.zig");
 const BulkAttr = attr.BulkAttr;
-const ChunkAllocator = @import("chunk_allocator.zig");
-const ChunkedPath = @import("chunked_path.zig");
+const ChunkAllocator = @import("../chunk_allocator.zig");
+const ChunkedPath = @import("../chunked_path.zig");
 const RANGE_NODE_SIZE = ChunkedPath.RANGE_NODE_SIZE;
 const CHUNK_SIZE = ChunkedPath.CHUNKS_SIZE;
-const constants = @import("constants.zig");
+const constants = @import("../constants.zig");
 const MAX_PATH_LEN = constants.MAX_PATH_LEN;
-const core = @import("core.zig");
-const datastruct = @import("datastruct.zig");
+const core = @import("../core.zig");
+const datastruct = @import("../datastruct.zig");
 const HashTable = datastruct.HashTable;
 const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
-const global = @import("global.zig");
-const scheduler = @import("scheduler.zig");
+const global = @import("../global.zig");
+const scheduler = @import("../scheduler.zig");
 const Task = scheduler.Task;
+const thread = @import("thread.zig");
 
 const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
 
