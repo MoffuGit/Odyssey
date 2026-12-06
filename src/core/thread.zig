@@ -72,20 +72,16 @@ pub fn deinit() void {
 }
 
 fn run(started: *Io.Event, result: *anyerror!void) void {
-    start() catch |err| {
+    __run(started) catch |err| {
         result.* = err;
         started.set(global.io);
         return;
     };
-
-    started.set(global.io);
-
-    async.run(.until_done) catch |err| {
-        log.err("Loop err={}", .{err});
-    };
 }
 
-fn start() !void {
+fn __run(
+    started: *Io.Event,
+) !void {
     try async.init();
     defer async.deinit();
 
@@ -93,6 +89,12 @@ fn start() !void {
     defer scanner.deinit();
 
     thread.wakeup = try async.await(&thread.wakeup_c, wakeupCallback);
+
+    started.set(global.io);
+
+    async.run(.until_done) catch |err| {
+        log.err("Loop err={}", .{err});
+    };
 }
 
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {

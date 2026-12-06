@@ -85,9 +85,9 @@ pub fn list(parent: *Property, key: []const u8, arena: Allocator) !SinglyLinkedL
 
     var iter = parent.childrens.iterator();
     while (iter.next()) |child| {
-        const node = try arena.create(PropertyNode);
-        node.* = .{ .property = child };
         if (mem.eql(u8, child.str, key)) {
+            const node = try arena.create(PropertyNode);
+            node.* = .{ .property = child };
             childs.append(node);
         }
     }
