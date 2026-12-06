@@ -5,7 +5,6 @@ const async = @import("async.zig");
 const Bench = @import("bench.zig");
 const Buffer = @import("buffer.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
-const ChunkedPath = @import("chunked_path.zig");
 const config = @import("config.zig");
 const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
@@ -68,7 +67,6 @@ test {
     _ = patch;
     _ = Buffer;
     _ = ChunkAllocator;
-    _ = ChunkedPath;
     _ = datastruct;
     _ = async;
     _ = config;

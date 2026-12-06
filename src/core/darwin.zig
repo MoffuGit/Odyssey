@@ -1,6 +1,8 @@
 const std = @import("std");
 const File = std.Io.File;
+const assert = std.debug.assert;
 const builtin = @import("builtin");
+const MAX_PATH_LEN = @import("../constants.zig").MAX_PATH_LEN;
 const scanner = @import("scanner.zig");
 
 const posix = std.posix;
@@ -14,15 +16,15 @@ mask: scanner.Mask,
 remaining: u32 = 0,
 pos: usize = 0,
 primed: bool = false,
+path_buf: [MAX_PATH_LEN]u8 = undefined,
+dir_len: usize,
 
-pub fn init(fd: std.c.fd_t, buf: []align(8) u8, mask: scanner.Mask) Walker {
+/// `dir_path` prefixes every returned `RawEntry.path`; it may be empty.
+pub fn init(fd: std.c.fd_t, dir_path: []const u8, buf: []align(8) u8, mask: scanner.Mask) Walker {
     var common: u32 = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE;
-    if (mask.btime) common |= ATTR_CMN_CRTIME;
     if (mask.mtime) common |= ATTR_CMN_MODTIME;
     if (mask.ctime) common |= ATTR_CMN_CHGTIME;
     if (mask.atime) common |= ATTR_CMN_ACCTIME;
-    if (mask.uid) common |= ATTR_CMN_OWNERID;
-    if (mask.gid) common |= ATTR_CMN_GRPID;
     if (mask.mode) common |= ATTR_CMN_ACCESSMASK;
     if (mask.inode) common |= ATTR_CMN_FILEID;
 
@@ -33,7 +35,7 @@ pub fn init(fd: std.c.fd_t, buf: []align(8) u8, mask: scanner.Mask) Walker {
     if (mask.nlink) file |= ATTR_FILE_LINKCOUNT;
     if (mask.size) file |= ATTR_FILE_DATALENGTH;
 
-    return .{
+    var self: Walker = .{
         .fd = fd,
         .buf = buf,
         .mask = mask,
@@ -43,7 +45,17 @@ pub fn init(fd: std.c.fd_t, buf: []align(8) u8, mask: scanner.Mask) Walker {
             .dirattr = dir,
             .fileattr = file,
         },
+        .dir_len = dir_path.len,
     };
+
+    assert(dir_path.len < MAX_PATH_LEN);
+    @memcpy(self.path_buf[0..dir_path.len], dir_path);
+    if (dir_path.len > 0) {
+        self.path_buf[dir_path.len] = '/';
+        self.dir_len += 1;
+    }
+
+    return self;
 }
 
 fn refill(self: *Walker) !bool {
@@ -90,7 +102,18 @@ pub fn next(self: *Walker) !?scanner.RawEntry {
             if (entry_err != 0) continue :outer;
         }
 
-        var entry = scanner.RawEntry{ .name = &.{}, .kind = .unknown, .meta = .{} };
+        var name: []const u8 = &.{};
+        var meta: File.Stat = .{
+            .inode = 0,
+            .nlink = 0,
+            .size = 0,
+            .permissions = .fromMode(0),
+            .kind = .unknown,
+            .atime = null,
+            .mtime = .zero,
+            .ctime = .zero,
+            .block_size = 0,
+        };
 
         if (ret.commonattr & ATTR_CMN_NAME != 0) {
             const ref = readUnaligned(AttrRef, self.buf, p);
@@ -103,12 +126,12 @@ pub fn next(self: *Walker) !?scanner.RawEntry {
             };
             // ref.len includes the trailing NUL.
             if (ref.len == 0 or name_start + ref.len > self.buf.len) return error.ReadFailed;
-            entry.name = self.buf[name_start .. name_start + ref.len - 1];
+            name = self.buf[name_start .. name_start + ref.len - 1];
             p += @sizeOf(AttrRef);
         }
 
         if (ret.commonattr & ATTR_CMN_OBJTYPE != 0) {
-            entry.kind = switch (readUnaligned(u32, self.buf, p)) {
+            meta.kind = switch (readUnaligned(u32, self.buf, p)) {
                 VREG => .file,
                 VDIR => .directory,
                 VLNK => .sym_link,
@@ -117,68 +140,54 @@ pub fn next(self: *Walker) !?scanner.RawEntry {
             p += 4;
         }
 
-        if (ret.commonattr & ATTR_CMN_CRTIME != 0) {
-            entry.meta.btime_ns = tsToNs(readUnaligned(Timespec, self.buf, p));
-            entry.meta.valid.btime = true;
-            p += @sizeOf(Timespec);
-        }
         if (ret.commonattr & ATTR_CMN_MODTIME != 0) {
-            entry.meta.mtime_ns = tsToNs(readUnaligned(Timespec, self.buf, p));
-            entry.meta.valid.mtime = true;
+            meta.mtime = timestamp(readUnaligned(Timespec, self.buf, p));
             p += @sizeOf(Timespec);
         }
         if (ret.commonattr & ATTR_CMN_CHGTIME != 0) {
-            entry.meta.ctime_ns = tsToNs(readUnaligned(Timespec, self.buf, p));
-            entry.meta.valid.ctime = true;
+            meta.ctime = timestamp(readUnaligned(Timespec, self.buf, p));
             p += @sizeOf(Timespec);
         }
         if (ret.commonattr & ATTR_CMN_ACCTIME != 0) {
-            entry.meta.atime_ns = tsToNs(readUnaligned(Timespec, self.buf, p));
-            entry.meta.valid.atime = true;
+            meta.atime = timestamp(readUnaligned(Timespec, self.buf, p));
             p += @sizeOf(Timespec);
         }
-        if (ret.commonattr & ATTR_CMN_OWNERID != 0) {
-            entry.meta.uid = readUnaligned(u32, self.buf, p);
-            entry.meta.valid.uid = true;
-            p += 4;
-        }
-        if (ret.commonattr & ATTR_CMN_GRPID != 0) {
-            entry.meta.gid = readUnaligned(u32, self.buf, p);
-            entry.meta.valid.gid = true;
-            p += 4;
-        }
         if (ret.commonattr & ATTR_CMN_ACCESSMASK != 0) {
-            entry.meta.mode = readUnaligned(u32, self.buf, p) & 0o7777;
-            entry.meta.valid.mode = true;
+            meta.permissions = .fromMode(@intCast(readUnaligned(u32, self.buf, p) & 0o7777));
             p += 4;
         }
         if (ret.commonattr & ATTR_CMN_FILEID != 0) {
-            entry.meta.inode = readUnaligned(u64, self.buf, p);
-            entry.meta.valid.inode = true;
+            meta.inode = readUnaligned(u64, self.buf, p);
             p += 8;
         }
 
-        if (entry.kind == .directory) {
+        if (meta.kind == .directory) {
             if (ret.dirattr & ATTR_DIR_LINKCOUNT != 0) {
-                entry.meta.nlink = readUnaligned(u32, self.buf, p);
-                entry.meta.valid.nlink = true;
+                meta.nlink = @intCast(readUnaligned(u32, self.buf, p));
                 p += 4;
             }
         } else {
             if (ret.fileattr & ATTR_FILE_LINKCOUNT != 0) {
-                entry.meta.nlink = readUnaligned(u32, self.buf, p);
-                entry.meta.valid.nlink = true;
+                meta.nlink = @intCast(readUnaligned(u32, self.buf, p));
                 p += 4;
             }
             if (ret.fileattr & ATTR_FILE_DATALENGTH != 0) {
-                entry.meta.size = readUnaligned(u64, self.buf, p);
-                entry.meta.valid.size = true;
+                meta.size = readUnaligned(u64, self.buf, p);
                 p += 8;
             }
         }
 
-        if (entry.name.len == 0) continue :outer;
-        return entry;
+        if (name.len == 0) continue :outer;
+
+        const len = self.dir_len + name.len;
+        if (len > MAX_PATH_LEN) return error.NameTooLong;
+        @memcpy(self.path_buf[self.dir_len..len], name);
+
+        return .{
+            .path = self.path_buf[0..len],
+            .name = self.path_buf[self.dir_len..len],
+            .meta = meta,
+        };
     }
 }
 
@@ -205,12 +214,9 @@ const ATTR_BIT_MAP_COUNT: u16 = 5;
 // <sys/attr.h> common attribute bits
 const ATTR_CMN_NAME: u32 = 0x00000001;
 const ATTR_CMN_OBJTYPE: u32 = 0x00000008;
-const ATTR_CMN_CRTIME: u32 = 0x00000200;
 const ATTR_CMN_MODTIME: u32 = 0x00000400;
 const ATTR_CMN_CHGTIME: u32 = 0x00000800;
 const ATTR_CMN_ACCTIME: u32 = 0x00001000;
-const ATTR_CMN_OWNERID: u32 = 0x00008000;
-const ATTR_CMN_GRPID: u32 = 0x00010000;
 const ATTR_CMN_ACCESSMASK: u32 = 0x00020000;
 const ATTR_CMN_FILEID: u32 = 0x02000000;
 const ATTR_CMN_ERROR: u32 = 0x20000000;
@@ -258,6 +264,6 @@ inline fn readUnaligned(comptime T: type, buf: []const u8, pos: usize) T {
     return v;
 }
 
-inline fn tsToNs(ts: Timespec) i64 {
-    return ts.sec *% std.time.ns_per_s +% ts.nsec;
+inline fn timestamp(ts: Timespec) std.Io.Timestamp {
+    return .fromNanoseconds(@as(i96, ts.sec) * std.time.ns_per_s + ts.nsec);
 }
