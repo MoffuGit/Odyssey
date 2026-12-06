@@ -133,7 +133,7 @@ pub fn close(key: Key) void {
 
 fn finishTask(task: *Task) void {
     const worktree = task.worktree;
-    defer task.destroy();
+    task.destroy();
 
     const idle = worktree.task_count.fetchSub(1, .release) == 1;
     if (!idle) {
