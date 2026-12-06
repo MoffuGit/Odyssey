@@ -26,85 +26,94 @@ len: u32,
 filename_offset: u32,
 memmap: MemMap,
 
-pub fn new(path: []const u8, filename_offset: u32, alloc: Allocator) ChunkedPath {
+pub fn new(path: []const u8, filename_offset: u32, alloc: Allocator) Allocator.Error!ChunkedPath {
     assert(path.len <= MAX_PATH_LEN);
     assert(filename_offset < path.len);
     assert(path.len > 0);
-    var memmap: MemMap = .{};
+
+    var self: ChunkedPath = .{
+        .len = @intCast(path.len),
+        .filename_offset = filename_offset,
+        .memmap = .{},
+    };
+    errdefer self.free(alloc);
+
     var offset: usize = 0;
     while (offset < path.len) {
-        var canonical: Chunk = @splat(0);
-
-        const chunk = alloc.create(Chunk) catch @panic("SIMD CHUNK Overflow");
-
         const end = @min(offset + SIMD_CHUNK_BYTES, path.len);
-        const chunk_len = end - offset;
 
-        @memcpy(canonical[0..chunk_len], path[offset..end]);
-        chunk.* = canonical;
+        const chunk = try alloc.create(Chunk);
+        errdefer alloc.destroy(chunk);
 
-        memmap.push(.{ offset, end }, chunk, alloc) catch @panic("MemMap Range Overflow");
+        chunk.* = @splat(0);
+        @memcpy(chunk[0 .. end - offset], path[offset..end]);
+
+        try self.memmap.push(.{ offset, end }, chunk, alloc);
 
         offset = end;
     }
 
-    return .{
-        .len = @intCast(path.len),
-        .filename_offset = filename_offset,
-        .memmap = memmap,
-    };
+    return self;
 }
 
+/// The result shares the chunks of `base`, so it must not outlive them
+/// and must not be freed with `free`.
 pub fn extend(
     base: *const ChunkedPath,
     suffix: []const u8,
     filename_offset: u32,
     alloc: Allocator,
-) ChunkedPath {
+) Allocator.Error!ChunkedPath {
     assert(base.len > 0);
     assert(suffix.len > 0);
 
-    var new_memmap: MemMap = .{};
+    var suffix_path = try new(suffix, filename_offset, alloc);
+    errdefer suffix_path.free(alloc);
+
+    var memmap: MemMap = .{};
+    errdefer while (memmap.ranges.pop()) |node| alloc.destroy(node);
 
     var iter = base.memmap.ranges.iterator();
     while (iter.next()) |range| {
-        new_memmap.push(range.vaddr_range, range.base, alloc) catch @panic("MemMap Range Overflow");
+        try memmap.push(range.vaddr_range, range.base, alloc);
     }
 
     const path_len = base.len;
-    var suffix_map = new(suffix, filename_offset, alloc);
 
-    while (suffix_map.memmap.ranges.pop()) |node| {
+    while (suffix_path.memmap.ranges.pop()) |node| {
         node.vaddr_range = .{
             node.vaddr_range[0] + path_len,
             node.vaddr_range[1] + path_len,
         };
 
-        new_memmap.ranges.append(node);
+        memmap.ranges.append(node);
     }
 
     return .{
         .len = @intCast(path_len + suffix.len),
         .filename_offset = path_len + filename_offset,
-        .memmap = new_memmap,
+        .memmap = memmap,
     };
 }
 
-pub fn clone(self: *const ChunkedPath, alloc: Allocator) ChunkedPath {
-    var memmap: MemMap = .{};
+pub fn clone(self: *const ChunkedPath, alloc: Allocator) Allocator.Error!ChunkedPath {
+    var copy: ChunkedPath = .{
+        .len = self.len,
+        .filename_offset = self.filename_offset,
+        .memmap = .{},
+    };
+    errdefer copy.free(alloc);
 
     var iter = self.memmap.ranges.iterator();
     while (iter.next()) |range| {
-        const chunk = alloc.create(Chunk) catch @panic("SIMD CHUNK Overflow");
+        const chunk = try alloc.create(Chunk);
+        errdefer alloc.destroy(chunk);
+
         chunk.* = @as(*const Chunk, @ptrCast(@alignCast(range.base))).*;
-        memmap.push(range.vaddr_range, chunk, alloc) catch @panic("MemMap Range Overflow");
+        try copy.memmap.push(range.vaddr_range, chunk, alloc);
     }
 
-    return .{
-        .len = self.len,
-        .filename_offset = self.filename_offset,
-        .memmap = memmap,
-    };
+    return copy;
 }
 
 pub fn free(self: *ChunkedPath, alloc: Allocator) void {
@@ -114,6 +123,7 @@ pub fn free(self: *ChunkedPath, alloc: Allocator) void {
         alloc.destroy(chunk);
         alloc.destroy(range);
     }
+    self.memmap = .{};
 }
 
 pub fn read(self: *const ChunkedPath, buffer: []u8) u64 {
@@ -184,7 +194,7 @@ test "SIMD_CHUNK_BYTES path" {
     const node_alloc = arena.allocator();
 
     const path = "0123456789abcdef";
-    const cs = new(path, 0, node_alloc);
+    const cs = try new(path, 0, node_alloc);
 
     const bytes = try cs.slice(gpa);
     defer gpa.free(bytes);
@@ -201,7 +211,7 @@ test "multi-chunk path" {
     const path = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV" ++ "WXYZabcdefghijkl" ++ "mnopqrstuvwxyzAB";
     try testing.expectEqual(@as(usize, 64), path.len);
 
-    const cs = new(path, 0, node_alloc);
+    const cs = try new(path, 0, node_alloc);
 
     const bytes = try cs.slice(gpa);
     defer gpa.free(bytes);
@@ -214,17 +224,17 @@ test "clone of an extended path owns its chunks and compares equal" {
     var copy = blk: {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
-        const base = new("root", 0, arena.allocator());
-        const path = base.extend("/0123456789abcdef_name", 1, arena.allocator());
-        break :blk path.clone(gpa);
+        const base = try new("root", 0, arena.allocator());
+        const path = try base.extend("/0123456789abcdef_name", 1, arena.allocator());
+        break :blk try path.clone(gpa);
     };
     defer copy.free(gpa);
 
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    const base = new("root", 0, arena.allocator());
-    const same = base.extend("/0123456789abcdef_name", 1, arena.allocator());
-    const after = base.extend("/0123456789abcdef_namf", 1, arena.allocator());
+    const base = try new("root", 0, arena.allocator());
+    const same = try base.extend("/0123456789abcdef_name", 1, arena.allocator());
+    const after = try base.extend("/0123456789abcdef_namf", 1, arena.allocator());
 
     try testing.expectEqual(math.Order.eq, copy.cmp(&same));
     try testing.expectEqual(math.Order.lt, copy.cmp(&after));
@@ -234,7 +244,7 @@ test "destroy frees owned chunks and range nodes" {
     const gpa = testing.allocator;
     const path = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV";
 
-    var cs = new(path, 0, gpa);
+    var cs = try new(path, 0, gpa);
     cs.free(gpa);
 }
 
@@ -248,7 +258,7 @@ test "multi-node path spans multiple ranges" {
     const path = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV" ++ "WXYZabcdefghijkl" ++ "mnopqrstuvwxyzAB" ++ "CDEFGHIJKLMNOPQR";
     try testing.expectEqual(@as(usize, 80), path.len);
 
-    const cs = new(path, 0, node_alloc);
+    const cs = try new(path, 0, node_alloc);
 
     try testing.expectEqual(@as(u32, 80), cs.len);
 
@@ -273,7 +283,7 @@ test "maximum 4096-byte path" {
     for (&path_buf, 0..) |*b, i| b.* = @intCast(i % 256);
     const path = path_buf[0..];
 
-    const cs = new(path, 0, node_alloc);
+    const cs = try new(path, 0, node_alloc);
 
     try testing.expectEqual(@as(u32, MAX_PATH_LEN), cs.len);
 
@@ -292,7 +302,7 @@ test "filename offset preserved" {
     const path = "src/chunked_string.zig";
     const filename_offset: u32 = @intCast(std.mem.lastIndexOfScalar(u8, path, '/') orelse 0);
 
-    const cs = new(path, filename_offset + 1, node_alloc);
+    const cs = try new(path, filename_offset + 1, node_alloc);
 
     try testing.expectEqual(filename_offset + 1, cs.filename_offset);
 
@@ -310,11 +320,11 @@ test "append short suffix to short path (merges into one chunk)" {
     const node_alloc = arena.allocator();
 
     const orig = "hello";
-    const cs = new(orig, 0, node_alloc);
+    const cs = try new(orig, 0, node_alloc);
 
     const suffix = "/world";
     // filename_offset is relative to the suffix: "world" starts at index 1.
-    const appended = cs.extend(suffix, 1, node_alloc);
+    const appended = try cs.extend(suffix, 1, node_alloc);
 
     // Original is unchanged.
     try testing.expectEqual(@as(u32, 5), cs.len);
@@ -338,10 +348,10 @@ test "append to exact-chunk-boundary path (suffix starts new chunk)" {
     const node_alloc = arena.allocator();
 
     const orig = "0123456789abcdef"; // exactly 16 bytes
-    const cs = new(orig, 0, node_alloc);
+    const cs = try new(orig, 0, node_alloc);
 
     // "foo" starts at index 1 within the suffix "/foo".
-    const appended = cs.extend("/foo", 1, node_alloc);
+    const appended = try cs.extend("/foo", 1, node_alloc);
 
     try testing.expectEqual(@as(u32, 20), appended.len);
     const new_bytes = try appended.slice(gpa);
@@ -361,12 +371,12 @@ test "append spanning multiple nodes" {
 
     // 80 bytes = 5 chunks = 2 nodes.
     const orig = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV" ++ "WXYZabcdefghijkl" ++ "mnopqrstuvwxyzAB" ++ "CDEFGHIJKLMNOPQR";
-    const cs = new(orig, 0, node_alloc);
+    const cs = try new(orig, 0, node_alloc);
 
     const suffix = "/subdir/file.zig";
     const expected = orig ++ suffix;
     // "subdir/file.zig" starts at index 1 within the suffix.
-    const appended = cs.extend(suffix, 1, node_alloc);
+    const appended = try cs.extend(suffix, 1, node_alloc);
 
     try testing.expectEqual(@as(u32, @intCast(expected.len)), appended.len);
     const new_bytes = try appended.slice(gpa);
@@ -393,12 +403,12 @@ test "append resolves suffix-relative filename_offset to absolute" {
 
     // existing = "src/core" (8 bytes, filename "core" at offset 4)
     const orig = "src/core";
-    const cs = new(orig, 4, node_alloc);
+    const cs = try new(orig, 4, node_alloc);
 
     // suffix = "/module/file.zig" — filename "file.zig" starts at index 8
     // within the suffix (after "/module/").
     const suffix = "/module/file.zig";
-    const appended = cs.extend(suffix, 8, node_alloc);
+    const appended = try cs.extend(suffix, 8, node_alloc);
 
     // Resolved offset should be 8 (existing.len) + 8 = 16.
     try testing.expectEqual(@as(u32, 16), appended.filename_offset);
@@ -416,8 +426,8 @@ test "cmp equal strings" {
     const node_alloc = arena.allocator();
 
     const path = "src/chunked_string.zig";
-    const cs_a = new(path, 0, node_alloc);
-    const cs_b = new(path, 0, node_alloc);
+    const cs_a = try new(path, 0, node_alloc);
+    const cs_b = try new(path, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.eq, cs_a.cmp(&cs_b));
     try testing.expectEqual(std.math.Order.eq, cs_b.cmp(&cs_a));
@@ -430,8 +440,8 @@ test "cmp differs at first byte" {
     defer arena.deinit();
     const node_alloc = arena.allocator();
 
-    const cs_a = new("abc", 0, node_alloc);
-    const cs_b = new("xbc", 0, node_alloc);
+    const cs_a = try new("abc", 0, node_alloc);
+    const cs_b = try new("xbc", 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_a.cmp(&cs_b));
     try testing.expectEqual(std.math.Order.gt, cs_b.cmp(&cs_a));
@@ -446,8 +456,8 @@ test "cmp differs at last byte of first chunk" {
 
     const path_a = "0123456789abcdeA";
     const path_b = "0123456789abcdeB";
-    const cs_a = new(path_a, 0, node_alloc);
-    const cs_b = new(path_b, 0, node_alloc);
+    const cs_a = try new(path_a, 0, node_alloc);
+    const cs_b = try new(path_b, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_a.cmp(&cs_b));
     try testing.expectEqual(std.math.Order.gt, cs_b.cmp(&cs_a));
@@ -463,8 +473,8 @@ test "cmp differs in second chunk" {
     // 32 bytes = 2 chunks. Second chunk differs at first byte.
     const path_a = "0123456789abcdef" ++ "ABCDEFGHIJKLMNOP";
     const path_b = "0123456789abcdef" ++ "aBCDEFGHIJKLMNOP";
-    const cs_a = new(path_a, 0, node_alloc);
-    const cs_b = new(path_b, 0, node_alloc);
+    const cs_a = try new(path_a, 0, node_alloc);
+    const cs_b = try new(path_b, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_a.cmp(&cs_b)); // 'A' (0x41) < 'a' (0x61)
     try testing.expectEqual(std.math.Order.gt, cs_b.cmp(&cs_a));
@@ -481,8 +491,8 @@ test "cmp differs in second node (multi-node)" {
     const base = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV" ++ "WXYZabcdefghijkl" ++ "mnopqrstuvwxyzAB";
     const path_a = base ++ "CDEFGHIJKLMNOPQR";
     const path_b = base ++ "cDEFGHIJKLMNOPQR";
-    const cs_a = new(path_a, 0, node_alloc);
-    const cs_b = new(path_b, 0, node_alloc);
+    const cs_a = try new(path_a, 0, node_alloc);
+    const cs_b = try new(path_b, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_a.cmp(&cs_b)); // 'C' (0x43) < 'c' (0x63)
     try testing.expectEqual(std.math.Order.gt, cs_b.cmp(&cs_a));
@@ -495,8 +505,8 @@ test "cmp prefix — shorter is less" {
     defer arena.deinit();
     const node_alloc = arena.allocator();
 
-    const cs_short = new("hello", 0, node_alloc);
-    const cs_long = new("hello world", 0, node_alloc);
+    const cs_short = try new("hello", 0, node_alloc);
+    const cs_long = try new("hello world", 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_short.cmp(&cs_long));
     try testing.expectEqual(std.math.Order.gt, cs_long.cmp(&cs_short));
@@ -511,8 +521,8 @@ test "cmp prefix across chunk boundary" {
 
     // 16 bytes exactly vs 17 bytes (first chunk identical, second has 1 byte).
     const first_chunk = "0123456789abcdef";
-    const cs_16 = new(first_chunk, 0, node_alloc);
-    const cs_17 = new(first_chunk ++ "x", 0, node_alloc);
+    const cs_16 = try new(first_chunk, 0, node_alloc);
+    const cs_17 = try new(first_chunk ++ "x", 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_16.cmp(&cs_17));
     try testing.expectEqual(std.math.Order.gt, cs_17.cmp(&cs_16));
@@ -532,8 +542,8 @@ test "cmp partial chunk vs full chunk (padding as zero)" {
     const path_with_null = "hello\x00world!!!!!";
     try testing.expectEqual(@as(usize, 16), path_with_null.len);
 
-    const cs_short = new("hello", 0, node_alloc);
-    const cs_full = new(path_with_null, 0, node_alloc);
+    const cs_short = try new("hello", 0, node_alloc);
+    const cs_full = try new(path_with_null, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_short.cmp(&cs_full));
     try testing.expectEqual(std.math.Order.gt, cs_full.cmp(&cs_short));
@@ -547,8 +557,8 @@ test "cmp long equal paths (multi-node)" {
     const node_alloc = arena.allocator();
 
     const path = "0123456789abcdef" ++ "GHIJKLMNOPQRSTUV" ++ "WXYZabcdefghijkl" ++ "mnopqrstuvwxyzAB" ++ "CDEFGHIJKLMNOPQR";
-    const cs_a = new(path, 0, node_alloc);
-    const cs_b = new(path, 0, node_alloc);
+    const cs_a = try new(path, 0, node_alloc);
+    const cs_b = try new(path, 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.eq, cs_a.cmp(&cs_b));
 }
@@ -563,8 +573,8 @@ test "cmp max length equal" {
     var path_buf: [MAX_PATH_LEN]u8 = undefined;
     for (&path_buf, 0..) |*b, i| b.* = @intCast(i % 256);
 
-    const cs_a = new(path_buf[0..], 0, node_alloc);
-    const cs_b = new(path_buf[0..], 0, node_alloc);
+    const cs_a = try new(path_buf[0..], 0, node_alloc);
+    const cs_b = try new(path_buf[0..], 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.eq, cs_a.cmp(&cs_b));
 }
@@ -585,8 +595,8 @@ test "cmp max length differ at last byte" {
     path_a[MAX_PATH_LEN - 1] = 0;
     path_b[MAX_PATH_LEN - 1] = 1;
 
-    const cs_a = new(path_a[0..], 0, node_alloc);
-    const cs_b = new(path_b[0..], 0, node_alloc);
+    const cs_a = try new(path_a[0..], 0, node_alloc);
+    const cs_b = try new(path_b[0..], 0, node_alloc);
 
     try testing.expectEqual(std.math.Order.lt, cs_a.cmp(&cs_b));
     try testing.expectEqual(std.math.Order.gt, cs_b.cmp(&cs_a));
@@ -632,8 +642,8 @@ test "cmp matches std.mem.order on random paths" {
 
     for (test_paths, 0..) |path_a, i| {
         for (test_paths, 0..) |path_b, j| {
-            const cs_a = new(path_a, 0, node_alloc);
-            const cs_b = new(path_b, 0, node_alloc);
+            const cs_a = try new(path_a, 0, node_alloc);
+            const cs_b = try new(path_b, 0, node_alloc);
 
             const expected = std.mem.order(u8, path_a, path_b);
             const actual = cs_a.cmp(&cs_b);
@@ -659,7 +669,7 @@ test "basename writes filename into buffer" {
     const path = "src/worktree/snapshot.zig";
     const filename_offset: u32 = @intCast(std.mem.lastIndexOfScalar(u8, path, '/').? + 1);
 
-    const cs = new(path, filename_offset, node_alloc);
+    const cs = try new(path, filename_offset, node_alloc);
 
     var buf: [64]u8 = undefined;
     const len = cs.basename(&buf);
@@ -679,7 +689,7 @@ test "basename spans chunk boundary" {
     const filename_offset: u32 = 48;
     const expected = path[filename_offset..];
 
-    const cs = new(path, filename_offset, node_alloc);
+    const cs = try new(path, filename_offset, node_alloc);
 
     var buf: [64]u8 = undefined;
     const len = cs.basename(&buf);
@@ -695,8 +705,8 @@ test "identical chunks" {
     const node_alloc = arena.allocator();
 
     const shared_prefix = "0123456789abcdef";
-    const cs_a = new(shared_prefix, 0, node_alloc);
-    const cs_b = new(shared_prefix, 0, node_alloc);
+    const cs_a = try new(shared_prefix, 0, node_alloc);
+    const cs_b = try new(shared_prefix, 0, node_alloc);
 
     try testing.expectEqualStrings(cs_a.memmap.ranges.head.?.base[0..SIMD_CHUNK_BYTES], cs_b.memmap.ranges.head.?.base[0..SIMD_CHUNK_BYTES]);
 }
@@ -710,15 +720,37 @@ test "append that fills the partial chunk exactly" {
 
     // 10 bytes -> partial chunk with 10/16 used, 6 bytes of padding.
     const orig = "0123456789";
-    const cs = new(orig, 0, node_alloc);
+    const cs = try new(orig, 0, node_alloc);
 
     // Suffix of 6 bytes fills the remainder exactly.
     const suffix = "abcdef";
     // filename starts at index 0 within the suffix.
-    const appended = cs.extend(suffix, 0, node_alloc);
+    const appended = try cs.extend(suffix, 0, node_alloc);
 
     try testing.expectEqual(@as(u32, 16), appended.len);
     const new_bytes = try appended.slice(gpa);
     defer gpa.free(new_bytes);
     try testing.expectEqualSlices(u8, "0123456789abcdef", new_bytes);
+}
+
+test "allocation failures return an error and free partial paths" {
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(alloc: Allocator) !void {
+            var base = try new("0123456789abcdef" ++ "0123456789abcdef" ++ "0123456789abcdef" ++ "tail", 4, alloc);
+            defer base.free(alloc);
+
+            var copy = try base.clone(alloc);
+            defer copy.free(alloc);
+
+            var extended = try base.extend("/0123456789abcdef_name", 1, alloc);
+            defer while (extended.memmap.ranges.pop()) |range| {
+                if (range.vaddr_range[0] >= base.len) alloc.destroy(@as(*Chunk, @ptrCast(@alignCast(range.base))));
+                alloc.destroy(range);
+            };
+
+            const bytes = try extended.slice(testing.allocator);
+            defer testing.allocator.free(bytes);
+            try testing.expectEqualSlices(u8, "0123456789abcdef" ++ "0123456789abcdef" ++ "0123456789abcdef" ++ "tail/0123456789abcdef_name", bytes);
+        }
+    }.run, .{});
 }
