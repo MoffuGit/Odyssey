@@ -107,7 +107,7 @@ pub fn open(key: Key, abs_path: []const u8) !void {
         if (is_dir) .pending else .loaded,
     );
 
-    const task: ?*Task = if (is_dir) try Task.create(key, worktree.root_name, null) else null;
+    const task: ?*Task = if (is_dir) try Task.create(worktree, worktree.root_name, null) else null;
 
     {
         scanner.mutex.lockUncancelable(global.io);
@@ -116,7 +116,7 @@ pub fn open(key: Key, abs_path: []const u8) !void {
         scanner.worktrees.insert(key, worktree);
     }
 
-    if (task) |t| pushTask(worktree, t);
+    if (task) |t| pushTask(t);
 
     scanner.waker.wake() catch {};
 }
@@ -131,8 +131,9 @@ pub fn close(key: Key) void {
     scanner.waker.wake() catch {};
 }
 
-fn finishTask(worktree: *Worktree, task: *Task) void {
-    task.destroy();
+fn finishTask(task: *Task) void {
+    const worktree = task.worktree;
+    defer task.destroy();
 
     const idle = worktree.task_count.fetchSub(1, .release) == 1;
     if (!idle) {
@@ -146,8 +147,8 @@ fn finishTask(worktree: *Worktree, task: *Task) void {
     scanner.waker.wake() catch {};
 }
 
-fn pushTask(worktree: *Worktree, task: *Task) void {
-    _ = worktree.task_count.fetchAdd(1, .monotonic);
+fn pushTask(task: *Task) void {
+    _ = task.worktree.task_count.fetchAdd(1, .monotonic);
 
     if (!scanner.stopped.load(.acquire)) {
         if (scheduler.push(&task.s_task)) {
@@ -155,19 +156,14 @@ fn pushTask(worktree: *Worktree, task: *Task) void {
         } else |_| {}
     }
 
-    finishTask(worktree, task);
+    finishTask(task);
 }
 
 fn taskCallback(s_task: *scheduler.Task) void {
     const task: *Task = @alignCast(@fieldParentPtr("s_task", s_task));
+    defer finishTask(task);
 
-    const worktree = blk: {
-        scanner.mutex.lockUncancelable(global.io);
-        defer scanner.mutex.unlock(global.io);
-
-        break :blk scanner.worktrees.get(task.key) orelse unreachable;
-    };
-    defer finishTask(worktree, task);
+    const worktree = task.worktree;
 
     if (scanner.stopped.load(.acquire) or worktree.stopped.load(.monotonic)) return;
 
@@ -285,7 +281,7 @@ fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {
         entries.append(node);
 
         if (is_dir and !skipped) {
-            const task = try Task.create(worktree.key, path, ignore);
+            const task = try Task.create(worktree, path, ignore);
             tasks.append(&task.s_task);
             task_count += 1;
         }
@@ -315,7 +311,7 @@ fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {
     while (tasks.pop()) |t| {
         const task: *Task = @alignCast(@fieldParentPtr("s_task", t));
         task.kind.scan_dir.shared_fd = fd;
-        pushTask(worktree, task);
+        pushTask(task);
     }
 }
 
@@ -461,20 +457,20 @@ const ScanDir = struct {
 };
 
 const Task = struct {
-    key: Key,
+    worktree: *Worktree,
     kind: union(enum) {
         scan_dir: ScanDir,
     },
     s_task: scheduler.Task,
 
-    fn create(key: Key, path: []const u8, ignore: ?*IgnoreNode) !*Task {
+    fn create(worktree: *Worktree, path: []const u8, ignore: ?*IgnoreNode) !*Task {
         const chunks = scanner.chunks.threadSafeAllocator();
 
         const task = try chunks.create(Task);
         errdefer chunks.destroy(task);
 
         task.* = .{
-            .key = key,
+            .worktree = worktree,
             .kind = .{ .scan_dir = .{
                 .path = try chunks.dupe(u8, path),
                 .shared_fd = null,
