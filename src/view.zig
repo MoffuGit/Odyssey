@@ -588,15 +588,8 @@ pub fn pushAttrNode(
     assert(field != .border);
     assert(field != .rounded);
 
-    const f_arena = farena();
-
-    const dupe = switch (field) {
-        .label => f_arena.dupe(u8, value) catch @panic("OOM"),
-        else => value,
-    };
-
-    const node = f_arena.create(Node(field)) catch @panic("OOM");
-    node.* = .{ .value = dupe };
+    const node = farena().create(Node(field)) catch @panic("OOM");
+    node.* = .{ .value = value };
     local.stacks.prepend(field, node);
 
     if (once) local.pop_flags |= stackFlag(field);
@@ -607,11 +600,15 @@ pub fn resolveAttrNode(
     value: @FieldType(Attributes, @tagName(field)),
     comptime once: bool,
 ) void {
+    const f_arena = farena();
+
     switch (field) {
         .rounded => pushAttrNode(.radius, @splat(value), once),
         .label => {
-            pushAttrNode(field, value, once);
-            pushAttrNode(.labels, cacheLabels(value), once);
+            const dupe = f_arena.dupe(u8, value) catch @panic("OOM");
+
+            pushAttrNode(field, dupe, once);
+            pushAttrNode(.labels, cacheLabels(dupe), once);
         },
         .size => {
             pushAttrNode(.width, value, once);
