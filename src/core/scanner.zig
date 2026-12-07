@@ -13,8 +13,8 @@ const GitIgnore = @import("zlob").GitIgnore;
 const async = @import("../async.zig");
 const ChunkAllocator = @import("../chunk_allocator.zig");
 const constants = @import("../constants.zig");
-const MAX_PATH_LEN = constants.MAX_PATH_LEN;
-const SIMD_CHUNK_BYTES = constants.SIMD_CHUNK_BYTES;
+const max_path_len = constants.max_path_len;
+const simd_chunk_bytes = constants.simd_chunk_bytes;
 const core = @import("../core.zig");
 const datastruct = @import("../datastruct.zig");
 const HashTable = datastruct.HashTable;
@@ -323,15 +323,15 @@ pub const Status = enum {
 const Entries = btree.BPlusTree([]const u8, Entry, cmpPath);
 
 fn cmpPath(a: []const u8, b: []const u8) std.math.Order {
-    const Vec = @Vector(SIMD_CHUNK_BYTES, u8);
-    const MaskInt = @Int(.unsigned, SIMD_CHUNK_BYTES);
+    const Vec = @Vector(simd_chunk_bytes, u8);
+    const MaskInt = @Int(.unsigned, simd_chunk_bytes);
 
     const len = @min(a.len, b.len);
 
     var i: usize = 0;
-    while (i + SIMD_CHUNK_BYTES <= len) : (i += SIMD_CHUNK_BYTES) {
-        const a_vec: Vec = a[i..][0..SIMD_CHUNK_BYTES].*;
-        const b_vec: Vec = b[i..][0..SIMD_CHUNK_BYTES].*;
+    while (i + simd_chunk_bytes <= len) : (i += simd_chunk_bytes) {
+        const a_vec: Vec = a[i..][0..simd_chunk_bytes].*;
+        const b_vec: Vec = b[i..][0..simd_chunk_bytes].*;
         const mask: MaskInt = @bitCast(a_vec != b_vec);
 
         if (mask != 0) {

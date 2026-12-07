@@ -2,7 +2,7 @@ const std = @import("std");
 const File = std.Io.File;
 const assert = std.debug.assert;
 const builtin = @import("builtin");
-const MAX_PATH_LEN = @import("../constants.zig").MAX_PATH_LEN;
+const max_path_len = @import("../constants.zig").max_path_len;
 const scanner = @import("scanner.zig");
 
 const posix = std.posix;
@@ -16,7 +16,7 @@ mask: scanner.Mask,
 remaining: u32 = 0,
 pos: usize = 0,
 primed: bool = false,
-path_buf: [MAX_PATH_LEN]u8 = undefined,
+path_buf: [max_path_len]u8 = undefined,
 dir_len: usize,
 
 /// `dir_path` prefixes every returned `RawEntry.path`; it may be empty.
@@ -48,7 +48,7 @@ pub fn init(fd: std.c.fd_t, dir_path: []const u8, buf: []align(8) u8, mask: scan
         .dir_len = dir_path.len,
     };
 
-    assert(dir_path.len < MAX_PATH_LEN);
+    assert(dir_path.len < max_path_len);
     @memcpy(self.path_buf[0..dir_path.len], dir_path);
     if (dir_path.len > 0) {
         self.path_buf[dir_path.len] = '/';
@@ -180,7 +180,7 @@ pub fn next(self: *Walker) !?scanner.RawEntry {
         if (name.len == 0) continue :outer;
 
         const len = self.dir_len + name.len;
-        if (len > MAX_PATH_LEN) return error.NameTooLong;
+        if (len > max_path_len) return error.NameTooLong;
         @memcpy(self.path_buf[self.dir_len..len], name);
 
         return .{

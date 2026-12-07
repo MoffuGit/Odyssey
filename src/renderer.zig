@@ -9,7 +9,7 @@ const math = std.math;
 const assert = std.debug.assert;
 const testing = std.testing;
 const Io = std.Io;
-const PAGE_SIZE = heap.page_size_min;
+const page_size_min = heap.page_size_min;
 const builtin = @import("builtin");
 
 const c = @import("c");
@@ -19,10 +19,10 @@ const objc = @import("objc");
 const datastruct = @import("datastruct.zig");
 const Atlas = datastruct.Atlas;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
+const global = @import("global.zig");
 const Metal = @import("render/metal.zig");
 const win = @import("window.zig");
 const Window = win.Window;
-const global = @import("global.zig");
 
 pub const Renderer = renderer: {
     if (!builtin.is_test) break :renderer Metal;
@@ -30,8 +30,8 @@ pub const Renderer = renderer: {
     break :renderer struct {};
 };
 
-const BufferCount = Renderer.BufferCount;
-const RECT_CAPACITY = PAGE_SIZE / std.math.gcd(PAGE_SIZE, @sizeOf(Rect));
+const buffer_count = Renderer.buffer_count;
+const rect_capacity = page_size_min / std.math.gcd(page_size_min, @sizeOf(Rect));
 
 var renderer: Renderer = undefined;
 
@@ -130,9 +130,9 @@ pub const Handle = struct {
 };
 
 pub const SwapChain = struct {
-    buffer: [BufferCount]FrameState,
-    index: std.math.IntFittingRange(0, BufferCount) = 0,
-    semaphore: std.Io.Semaphore = .{ .permits = BufferCount },
+    buffer: [buffer_count]FrameState,
+    index: std.math.IntFittingRange(0, buffer_count) = 0,
+    semaphore: std.Io.Semaphore = .{ .permits = buffer_count },
 
     pub fn init(self: *@This()) !void {
         self.* = .{ .buffer = undefined };
@@ -143,14 +143,14 @@ pub const SwapChain = struct {
     }
 
     pub fn deinit(self: *@This()) void {
-        for (0..BufferCount) |_| self.semaphore.waitUncancelable(global.io);
+        for (0..buffer_count) |_| self.semaphore.waitUncancelable(global.io);
         for (&self.buffer) |*frame_state| frame_state.deinit();
     }
 
     pub fn nextFrame(self: *@This()) *FrameState {
         self.semaphore.waitUncancelable(global.io);
         errdefer self.semaphore.post();
-        self.index = (self.index + 1) % BufferCount;
+        self.index = (self.index + 1) % buffer_count;
         return &self.buffer[self.index];
     }
 
@@ -165,7 +165,7 @@ pub const FrameState = struct {
     free_rects: BufferList,
     rects: BufferList,
 
-    uniforms: Uniforms align(PAGE_SIZE),
+    uniforms: Uniforms align(page_size_min),
     uniform_buffer: Renderer.Buffer,
 
     atlas_texture: Renderer.Texture,
@@ -182,7 +182,7 @@ pub const FrameState = struct {
             .rects = .empty,
         };
 
-        self.uniform_buffer = renderer.buffer(@ptrCast(&self.uniforms), PAGE_SIZE);
+        self.uniform_buffer = renderer.buffer(@ptrCast(&self.uniforms), page_size_min);
 
         self.atlas_texture = try renderer.texture(1, 1, null);
         errdefer self.atlas_texture.deinit();
@@ -212,9 +212,9 @@ pub const FrameState = struct {
 
             const pool = try arena.create(Pool);
             try pool.init(.{
-                .capacity = RECT_CAPACITY,
+                .capacity = rect_capacity,
                 .size = @sizeOf(Rect),
-                .alignment = .fromByteUnits(PAGE_SIZE),
+                .alignment = .fromByteUnits(page_size_min),
             }, arena);
             list.push(pool);
 

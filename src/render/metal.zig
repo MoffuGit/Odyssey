@@ -15,7 +15,7 @@ const win = @import("../window.zig");
 const Window = win.Window;
 const c = @import("metal/c.zig");
 
-pub const BufferCount = 3;
+pub const buffer_count = 3;
 
 const pipeline_descs: []const struct { [:0]const u8, PipelineDescription } =
     &.{
