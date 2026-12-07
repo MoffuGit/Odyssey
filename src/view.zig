@@ -13,67 +13,75 @@ const Wyhash = std.hash.Wyhash;
 const math = std.math;
 
 const ChunkAllocator = @import("chunk_allocator.zig");
-const SinglyLinkedList = datastruct.SinglyLinkedList;
 const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const TaggedLinkedList = datastruct.TaggedLinkedList;
+const SinglyLinkedList = datastruct.SinglyLinkedList;
 const font = @import("font.zig");
+const global = @import("global.zig");
 const rng2 = @import("math.zig").rng2;
 const win = @import("window.zig");
 const Window = win.Window;
-const global = @import("global.zig");
 
 const log = std.log.scoped(.view);
 
-const ROOT_LABEL: Label = "__root";
+const root_label: []const u8 = "__root";
 
 threadlocal var local: *View = undefined;
 
 pub const View = struct {
-    arena: heap.ArenaAllocator,
+    frame: u64,
+    frame_arenas: [2]heap.ArenaAllocator,
     chunks: ChunkAllocator,
+    arena: heap.ArenaAllocator,
+
+    events: DoublyLinkedList(EventNode),
+
+    dt: f32,
     mouse: [2]f32,
+
     box_count: u64,
     root: ?*Box,
 
-    frame: u64,
-    dt: f32,
-    frame_arenas: [2]heap.ArenaAllocator,
+    stacks: Stacks,
+    pop_flags: u64,
 
     theme: Theme,
 
-    labels_cache: HashTable(u64, Labels, Labels.Context),
-
-    stacks: Stacks,
-    pop_flags: u64,
     hot: ?u64,
     active: ?u64,
-    events: DoublyLinkedList(EventNode),
+
     box_cache: HashTable(u64, Cached, Box.Context),
-    animation_cache: HashTable(u64, Cached, Animation.Context),
     animations: DoublyLinkedList(Animation),
+    animation_cache: HashTable(u64, Cached, Animation.Context),
+
+    patterns: DoublyLinkedList(Pattern),
+    pattern_cache: HashTable(u64, Cached, Pattern.Context),
+    labels_cache: HashTable(u64, Labels, Labels.Context),
 
     pub fn init(self: *View) !void {
         self.* = .{
-            .theme = .empty,
+            .arena = .init(global.gpa),
+            .frame = 0,
+            .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
+            .chunks = .init(global.gpa),
             .dt = 0,
             .active = null,
             .hot = null,
-            .events = .empty,
-            .mouse = @splat(0.0),
-            .box_cache = undefined,
-            .labels_cache = undefined,
-            .animation_cache = undefined,
-            .arena = .init(global.gpa),
             .root = null,
-            .box_count = 0,
-            .frame = 0,
-            .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
             .stacks = .empty,
             .pop_flags = 0,
-            .chunks = .init(global.gpa),
+            .mouse = @splat(0.0),
+            .box_count = 0,
+            .box_cache = undefined,
+            .labels_cache = undefined,
+            .patterns = .empty,
+            .pattern_cache = undefined,
             .animations = .empty,
+            .animation_cache = undefined,
+            .theme = .empty,
+            .events = .empty,
         };
 
         const arena = self.arena.allocator();
@@ -84,6 +92,7 @@ pub const View = struct {
         try self.box_cache.init(2048, .{}, arena);
         try self.animation_cache.init(2048, .{}, arena);
         try self.labels_cache.init(1024, .{}, arena);
+        try self.pattern_cache.init(1024, .{}, arena);
     }
 
     pub fn deinit(self: *View) void {
@@ -91,46 +100,45 @@ pub const View = struct {
         self.arena.deinit();
         self.chunks.deinit();
     }
-
-    pub fn pushEvt(self: *View, evt: Event) !void {
-        const arena = self.frameArena();
-
-        const node = try arena.create(EventNode);
-
-        node.* = .{ .event = evt };
-
-        self.events.append(node);
-    }
-
-    pub fn pushColor(self: *View, labels: []const Label, value: [4]f32) !void {
-        const arena = self.frameArena();
-
-        const color = try arena.create(Color);
-
-        const dupe = try arena.dupe(Label, labels);
-
-        for (0..labels.len) |idx| {
-            dupe[idx] = try arena.dupe(u8, labels[idx]);
-        }
-
-        color.* = .{
-            .labels = dupe,
-            .value = value,
-        };
-
-        self.theme.colors.append(color);
-    }
-
-    fn frameArena(self: *View) Allocator {
-        return self.frame_arenas[self.frame % self.frame_arenas.len].allocator();
-    }
 };
 
-pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
+pub fn select(view: *View) void {
     local = view;
+}
 
+pub fn pushEvt(evt: Event) !void {
+    const node = try farena().create(EventNode);
+
+    node.* = .{ .event = evt };
+
+    local.events.append(node);
+}
+
+pub fn pushColor(labels: []const []const u8, value: [4]f32) !void {
+    const f_arena = farena();
+
+    const node = try f_arena.create(Color);
+
+    const dupe = try f_arena.dupe([]const u8, labels);
+
+    for (0..labels.len) |idx| {
+        dupe[idx] = try f_arena.dupe(u8, labels[idx]);
+    }
+
+    node.* = .{
+        .labels = dupe,
+        .value = value,
+    };
+
+    local.theme.colors.append(node);
+}
+
+fn farena() Allocator {
+    return local.frame_arenas[local.frame % local.frame_arenas.len].allocator();
+}
+
+pub fn begin(window: Window, resize: bool, fnt: u64) void {
     const chunks = local.chunks.allocator();
-
     const monitor = window.monitor();
     const window_size = window.size() catch .{ 0.0, 0.0 };
 
@@ -148,17 +156,20 @@ pub fn begin(view: *View, window: Window, resize: bool, fnt: u64) void {
         local.mouse = window.mouse() catch .{ -1.0, -1.0 };
     }
 
-    width(.{ .fixed = window_size[0] });
-    height(.{ .fixed = window_size[1] });
+    attrs(.{
+        .width = .{ .fixed = window_size[0] },
+        .height = .{ .fixed = window_size[1] },
+    });
 
     local.root = box(.{});
 
-    pushAttr(.parent, local.root orelse unreachable);
-    pushAttr(.width, .fit);
-    pushAttr(.height, .fit);
-    pushAttr(.font_family, fnt);
-    pushAttr(.font_size, 32.0);
-    pushAttr(.label, ROOT_LABEL);
+    pushAttrs(.{
+        .parent = local.root orelse unreachable,
+        .size = .fit,
+        .font_family = fnt,
+        .font_size = 32.0,
+        .label = root_label,
+    });
 
     var iter = local.animations.iterator();
     while (iter.next()) |animation| {
@@ -323,44 +334,40 @@ pub fn end() void {
         }
     }
 
-    {
-        var iter = local.box_cache.iterator();
+    var iter_box = local.box_cache.iterator();
 
-        while (iter.next()) |cached| {
-            const bx: *Box = @fieldParentPtr("cached", cached);
+    while (iter_box.next()) |cached| {
+        const bx: *Box = @fieldParentPtr("cached", cached);
 
-            if (bx.last_frame != local.frame) {
-                iter.remove();
-                chunks.destroy(bx);
-            }
+        if (bx.last_frame != local.frame) {
+            iter_box.remove();
+            chunks.destroy(bx);
         }
     }
 
-    {
-        var iter = local.animation_cache.iterator();
-        while (iter.next()) |cached| {
-            const animation: *Animation = @fieldParentPtr("cached", cached);
+    var iter_anim = local.animation_cache.iterator();
+    while (iter_anim.next()) |cached| {
+        const animation: *Animation = @fieldParentPtr("cached", cached);
 
-            switch (animation.motion) {
-                .spring => |*spring| {
-                    if (spring.velocity == 0.0 and animation.current == animation.target) continue;
+        switch (animation.motion) {
+            .spring => |*spring| {
+                if (spring.velocity == 0.0 and animation.current == animation.target) continue;
 
-                    var dt = local.dt;
-                    const steps = @ceil(local.dt / spring.critical);
-                    assert(steps <= 3);
-                    dt /= steps;
+                var dt = local.dt;
+                const steps = @ceil(local.dt / spring.critical);
+                assert(steps <= 3);
+                dt /= steps;
 
-                    for (0..@intFromFloat(steps)) |_| {
-                        const distance = animation.current - animation.target;
+                for (0..@intFromFloat(steps)) |_| {
+                    const distance = animation.current - animation.target;
 
-                        const acceleration =
-                            (-spring.stiffness * distance - spring.damping * spring.velocity) / spring.mass;
+                    const acceleration =
+                        (-spring.stiffness * distance - spring.damping * spring.velocity) / spring.mass;
 
-                        spring.velocity += acceleration * dt;
-                        animation.current += spring.velocity * dt;
-                    }
-                },
-            }
+                    spring.velocity += acceleration * dt;
+                    animation.current += spring.velocity * dt;
+                }
+            },
         }
     }
 
@@ -425,9 +432,9 @@ pub fn displayString(str: []const u8) []const u8 {
 }
 
 pub fn setDisplayString(bx: *Box, str: []const u8) void {
-    const arena = local.frameArena();
+    const f_arena = farena();
 
-    const dupe = arena.dupe(u8, str) catch return;
+    const dupe = f_arena.dupe(u8, str) catch return;
     const display = displayString(str);
 
     bx.string = dupe;
@@ -514,7 +521,7 @@ pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
 }
 
 pub fn box(opts: Box.Options) *Box {
-    const frame_arena = local.frameArena();
+    const f_arena = farena();
     const chunks = local.chunks.allocator();
 
     const cached = bkl: {
@@ -542,7 +549,7 @@ pub fn box(opts: Box.Options) *Box {
     };
 
     const bx = if (cached) |c| c else bkl: {
-        const bx = frame_arena.create(Box) catch @panic("OOM");
+        const bx = f_arena.create(Box) catch @panic("OOM");
         bx.* = .none;
 
         break :bkl bx;
@@ -570,29 +577,125 @@ pub fn box(opts: Box.Options) *Box {
     return bx;
 }
 
-pub fn pushAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
+pub fn pushAttrNode(
+    comptime field: StackField,
+    value: @FieldType(Attributes, @tagName(field)),
+    comptime once: bool,
+) void {
     assert(local.pop_flags & stackFlag(field) == 0);
+    assert(field != .shrink);
+    assert(field != .size);
+    assert(field != .border);
+    assert(field != .rounded);
 
-    const arena = local.frameArena();
+    const f_arena = farena();
 
     const dupe = switch (field) {
-        .label => arena.dupe(u8, value) catch @panic("OOM"),
+        .label => f_arena.dupe(u8, value) catch @panic("OOM"),
         else => value,
     };
 
-    const node = arena.create(Node(field)) catch @panic("OOM");
+    const node = f_arena.create(Node(field)) catch @panic("OOM");
     node.* = .{ .value = dupe };
     local.stacks.prepend(field, node);
 
-    if (field == .label) cacheLabels(value);
+    if (once) local.pop_flags |= stackFlag(field);
 }
 
-pub fn cacheLabels(lb: Label) void {
-    const arena = local.frameArena();
+pub fn resolveAttrNode(
+    comptime field: StackField,
+    value: @FieldType(Attributes, @tagName(field)),
+    comptime once: bool,
+) void {
+    switch (field) {
+        .rounded => pushAttrNode(.radius, @splat(value), once),
+        .label => {
+            pushAttrNode(field, value, once);
+            pushAttrNode(.labels, cacheLabels(value), once);
+        },
+        .size => {
+            pushAttrNode(.width, value, once);
+            pushAttrNode(.height, value, once);
+        },
+        .shrink => {
+            const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
+
+            switch (axis) {
+                .x => pushAttrNode(.width_shrink, value, once),
+                .y => pushAttrNode(.height_shrink, value, once),
+            }
+        },
+        .border => {
+            pushAttrNode(.thickness, value[0], once);
+            pushAttrNode(.border_color, value[1], once);
+        },
+        else => pushAttrNode(field, value, once),
+    }
+}
+
+pub fn pushAttr(comptime field: StackField, value: @FieldType(Attributes, @tagName(field))) void {
+    resolveAttrNode(field, value, false);
+}
+
+pub fn pushAttrs(values: anytype) void {
+    inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |field| {
+        const stack_field = @field(StackField, field);
+
+        pushAttr(stack_field, resolveAttribute(field, @field(values, field)));
+    }
+}
+
+pub fn popAttr(comptime field: StackField) void {
+    assert(local.pop_flags & stackFlag(field) == 0);
+
+    _ = local.stacks.pop(field) orelse unreachable;
+}
+
+pub fn attr(comptime field: StackField, value: @FieldType(Attributes, @tagName(field))) void {
+    resolveAttrNode(field, value, true);
+}
+
+pub fn attrs(values: anytype) void {
+    inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |field| {
+        const stack_field = @field(StackField, field);
+
+        attr(stack_field, resolveAttribute(field, @field(values, field)));
+    }
+}
+
+fn resolveAttribute(
+    comptime name: []const u8,
+    value: anytype,
+) @FieldType(Attributes, name) {
+    const T = @FieldType(Attributes, name);
+
+    if (T == Sizing) {
+        const info = @typeInfo(@TypeOf(value));
+
+        if (info == .@"struct") {
+            if (info.@"struct".field_names.len != 1) {
+                @compileError("Expected a single Sizing variant");
+            }
+
+            inline for (info.@"struct".field_names) |field| {
+                return @unionInit(Sizing, field, @field(value, field));
+            }
+        }
+    }
+
+    return value;
+}
+
+fn stackFlag(field: StackField) u64 {
+    return @as(u64, 1) << @backingInt(field);
+}
+
+pub fn cacheLabels(lb: []const u8) u64 {
+    const f_arena = farena();
     const t_arena = global.tarena();
     defer global.treset();
 
-    const is_root = mem.eql(u8, lb, ROOT_LABEL);
+    const is_root = mem.eql(u8, lb, root_label);
 
     var seed: u64 = 0;
 
@@ -604,34 +707,32 @@ pub fn cacheLabels(lb: Label) void {
 
     if (!is_root and lb.len > 0) key = keyFromString(seed, lb) orelse unreachable;
 
-    pushAttr(.labels, key);
-
     if (!is_root) {
         var len: u64 = 0;
-        var label_list: SinglyLinkedList(LabelNode) = .empty;
+        var label_list: SinglyLinkedList(Node(.label)) = .empty;
 
         if (local.labels_cache.get(key) == null) {
             var iter = local.stacks.get(.label).iterator();
 
             while (iter.next()) |node| {
-                if (mem.eql(u8, node.value, ROOT_LABEL)) break;
+                if (mem.eql(u8, node.value, root_label)) break;
 
-                const label_node = t_arena.create(LabelNode) catch @panic("OOM");
-                label_node.* = .{ .label = node.value };
+                const label_node = t_arena.create(Node(.label)) catch @panic("OOM");
+                label_node.* = .{ .value = node.value };
                 label_list.append(label_node);
                 len += 1;
             }
         }
 
-        var labels = arena.alloc([]const u8, len) catch @panic("OOM");
+        var labels = f_arena.alloc([]const u8, len) catch @panic("OOM");
         var iter = label_list.iterator();
 
         var idx: usize = 0;
         while (iter.next()) |node| : (idx += 1) {
-            labels[idx] = arena.dupe(u8, node.label) catch @panic("OOM");
+            labels[idx] = f_arena.dupe(u8, node.value) catch @panic("OOM");
         }
 
-        const cache = arena.create(Labels) catch @panic("OOM");
+        const cache = f_arena.create(Labels) catch @panic("OOM");
         cache.* = .{
             .key = key,
             .labels = labels,
@@ -639,126 +740,44 @@ pub fn cacheLabels(lb: Label) void {
 
         local.labels_cache.insert(key, cache);
     }
+
+    return key;
 }
 
-pub fn popAttr(comptime field: StackField) void {
-    assert(local.pop_flags & stackFlag(field) == 0);
-
-    _ = local.stacks.pop(field) orelse unreachable;
+pub fn color(lb: []const u8) [4]f32 {
+    const node = local.stacks.get(.labels).head orelse unreachable;
+    return colorFromKey(node.value, &.{lb});
 }
 
-pub fn nextAttr(comptime field: StackField, value: @FieldType(Attribute, @tagName(field))) void {
-    pushAttr(field, value);
+pub fn colorFromKey(key: u64, extra_labels: []const []const u8) [4]f32 {
+    var k = key;
 
-    if (field == .label) {
-        local.pop_flags |= stackFlag(.labels);
+    for (extra_labels) |lb| {
+        k = keyFromString(k, lb) orelse unreachable;
     }
 
-    local.pop_flags |= stackFlag(field);
-}
+    const pattern: ?*Pattern = if (local.pattern_cache.get(k)) |c| @fieldParentPtr("cached", c) else null;
 
-fn stackFlag(field: StackField) u64 {
-    return @as(u64, 1) << @backingInt(field);
-}
+    if (pattern == null or pattern.?.last_frame < local.frame) {
+        const labels = local.labels_cache.get(key) orelse return @splat(1.0);
+        _ = labels;
 
-pub fn nextFlag() *Box.Flags {
-    if (local.pop_flags & stackFlag(.flags) == 0) {
-        nextAttr(.flags, .{});
+        // const theme = local.theme;
+        // var c: ?Color = null;
     }
 
-    const h = local.stacks.get(.flags).head orelse unreachable;
-    return &h.value;
-}
-
-pub fn shrink(factor: f32) void {
-    const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
-
-    switch (axis) {
-        .x => nextAttr(.width_shrink, factor),
-        .y => nextAttr(.height_shrink, factor),
-    }
-}
-
-pub fn rounded(radius: f32) void {
-    nextAttr(.radius, @splat(radius));
-}
-
-pub fn fontFamily(value: u64) void {
-    nextAttr(.font_family, value);
-}
-
-pub fn fontSize(value: f32) void {
-    nextAttr(.font_size, value);
-}
-
-pub fn textColor(value: [4]f32) void {
-    nextAttr(.text_color, value);
-}
-
-pub fn label(value: []const u8) void {
-    nextAttr(.label, value);
-}
-
-pub fn textAlign(value: TextAlign) void {
-    nextAttr(.text_align, value);
-}
-
-pub fn textPadding(value: f32) void {
-    nextAttr(.text_padding, value);
-}
-
-pub fn scale(value: f32) void {
-    nextAttr(.scale, value);
-}
-
-pub fn shift(value: f32, axis: Axis) void {
-    switch (axis) {
-        .x => nextAttr(.shift_x, value),
-        .y => nextAttr(.shift_y, value),
-    }
-}
-
-pub fn size(sizing: Sizing) void {
-    width(sizing);
-    height(sizing);
-}
-
-pub fn width(sizing: Sizing) void {
-    nextAttr(.width, sizing);
-}
-
-pub fn height(sizing: Sizing) void {
-    nextAttr(.height, sizing);
-}
-
-pub fn background(color: [4]f32) void {
-    nextAttr(.background, color);
-    nextFlag().background = true;
-}
-
-pub fn border(thickness: f32, color: [4]f32) void {
-    nextAttr(.border, color);
-    nextAttr(.thickness, thickness);
-    nextFlag().border = true;
-}
-
-pub fn col() void {
-    nextAttr(.axis, .y);
-}
-
-pub fn row() void {
-    nextAttr(.axis, .x);
+    return @splat(1.0);
 }
 
 pub fn spacer(sizing: Sizing, factor: f32) void {
     const axis: Axis = if (local.stacks.get(.parent).head) |p| p.value.axis else .x;
 
     switch (axis) {
-        .x => width(sizing),
-        .y => height(sizing),
+        .x => attr(.width, sizing),
+        .y => attr(.height, sizing),
     }
 
-    shrink(factor);
+    attr(.shrink, factor);
 
     _ = box(.{});
 }
@@ -770,6 +789,8 @@ pub fn button(str: []const u8) Signal {
             .mouse = true,
             .text = true,
             .animate = true,
+            .background = true,
+            .border = true,
         },
     });
 
@@ -835,18 +856,16 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
     return animation.current;
 }
 
-const LabelNode = struct {
-    next: ?*LabelNode = null,
-    label: Label,
+const Cached = struct {
+    next: ?*Cached = null,
+    prev: ?*Cached = null,
 };
-
-const Label = []const u8;
 
 const Labels = struct {
     next: ?*Labels = null,
     prev: ?*Labels = null,
 
-    labels: []Label,
+    labels: [][]const u8,
     key: u64,
 
     pub const Context = struct {
@@ -859,10 +878,44 @@ const Labels = struct {
     };
 };
 
+const Pattern = struct {
+    next: ?*Pattern = null,
+    prev: ?*Pattern = null,
+
+    cached: Cached = .{},
+    last_frame: u64,
+    value: [4]f32,
+    key: u64,
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
+            const pattern: *Pattern = @fieldParentPtr("cached", cached);
+            return k == pattern.key;
+        }
+    };
+};
+
+pub const TextAlign = enum { left, center, right };
+
+pub const Axis = enum(u1) { x = 0, y = 1 };
+
+pub const Sizing = union(enum) {
+    pub const none: Sizing = .{ .fixed = 0 };
+    pub const grow: Sizing = .{ .percent = 1 };
+
+    fit,
+    text: f32,
+    fixed: f32,
+    percent: f32,
+};
+
 const Color = struct {
     next: ?*Color = null,
 
-    labels: []Label,
+    labels: [][]const u8,
     value: [4]f32,
 };
 
@@ -891,17 +944,21 @@ const Event = union(enum) {
     data_drag,
 };
 
-pub const Attribute = union(enum) {
+pub const Attributes = union(enum) {
     parent: *Box,
     axis: Axis,
+    border: struct { f32, [4]f32 },
     background: [4]f32,
+    shrink: f32,
+    size: Sizing,
     width: Sizing,
     width_shrink: f32,
     height: Sizing,
     height_shrink: f32,
-    flags: Box.Flags,
+    flags: Flags,
+    rounded: f32,
     radius: [4]f32,
-    border: [4]f32,
+    border_color: [4]f32,
     thickness: f32,
     font_size: f32,
     font_family: u64,
@@ -916,189 +973,9 @@ pub const Attribute = union(enum) {
     label: []const u8,
 };
 
-const Stacks = TaggedLinkedList(Attribute);
+const Stacks = TaggedLinkedList(Attributes);
 const StackField = Stacks.Field;
 const Node = Stacks.Node;
-
-pub const Box = struct {
-    children: DoublyLinkedList(Box),
-    child_count: u8,
-
-    next: ?*Box,
-    prev: ?*Box,
-    parent: ?*Box,
-
-    key: ?u64,
-    cached: Cached,
-    last_frame: u64,
-
-    axis: Axis,
-    scale: f32,
-    sizing: [2]Sizing,
-    shrink: [2]f32,
-    color: [4]f32,
-    border: [4]f32,
-    thickness: f32,
-    flags: Flags,
-    radius: [4]f32,
-    font_size: f32,
-    font_family: u64,
-    text_color: [4]f32,
-    text_align: TextAlign,
-    text_padding: f32,
-    label: u64,
-    string: ?[]const u8,
-    run: ?font.Run,
-    text_dim: font.Dimension,
-    shift: [2]f32,
-
-    size: [2]f32,
-    position: [2]f32,
-    rect: [2][2]f32,
-    bounds: [2]f32,
-
-    pub const Options = struct {
-        flags: Flags = .{},
-        str: ?[]const u8 = null,
-    };
-
-    pub const Flags = packed struct {
-        overflow: u2 = 0,
-        mouse: bool = false,
-        background: bool = false,
-        border: bool = false,
-        text: bool = false,
-        animate: bool = false,
-    };
-
-    const FlagBits = @typeInfo(Flags).@"struct".backing_integer.?;
-
-    pub const Context = struct {
-        pub fn hash(_: @This(), k: u64) u64 {
-            return k;
-        }
-        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
-            const bx: *Box = @fieldParentPtr("cached", cached);
-            return k == bx.key;
-        }
-    };
-
-    pub const none: Box = .{
-        .label = 0,
-        .shift = @splat(0.0),
-        .text_dim = .{},
-        .scale = 1.0,
-        .text_padding = 0.0,
-        .text_align = .left,
-        .run = null,
-        .string = null,
-        .font_family = 0,
-        .font_size = 0.0,
-        .rect = @splat(@splat(0.0)),
-        .cached = .{},
-        .children = .empty,
-        .child_count = 0,
-        .next = null,
-        .prev = null,
-        .parent = null,
-        .axis = .x,
-        .last_frame = 0,
-        .sizing = @splat(.none),
-        .shrink = @splat(0.0),
-        .color = @splat(0.0),
-        .text_color = @splat(0.0),
-        .flags = .{},
-        .size = @splat(0.0),
-        .position = @splat(0.0),
-        .bounds = @splat(0.0),
-        .key = null,
-        .radius = @splat(0.0),
-        .border = @splat(0.0),
-        .thickness = 0.0,
-    };
-
-    fn build(self: *Box, view: *View, flags: Flags) void {
-        if (view.stacks.get(.parent).head) |p| {
-            p.value.child_count += 1;
-            p.value.children.append(self);
-            self.parent = p.value;
-        }
-
-        if (view.stacks.get(.axis).head) |node| self.axis = node.value;
-        if (view.stacks.get(.width).head) |node| self.sizing[0] = node.value;
-        if (view.stacks.get(.height).head) |node| self.sizing[1] = node.value;
-        if (view.stacks.get(.radius).head) |node| self.radius = node.value;
-        if (view.stacks.get(.font_size).head) |node| self.font_size = node.value;
-        if (view.stacks.get(.font_family).head) |node| self.font_family = node.value;
-        if (view.stacks.get(.text_color).head) |node| self.text_color = node.value;
-        if (view.stacks.get(.scale).head) |node| self.scale = node.value;
-        if (view.stacks.get(.text_align).head) |node| self.text_align = node.value;
-        if (view.stacks.get(.text_padding).head) |node| self.text_padding = node.value;
-        if (view.stacks.get(.width_shrink).head) |node| self.shrink[0] = clamp(node.value, 0.0, 1.0);
-        if (view.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
-        if (view.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
-        if (view.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
-        if (view.stacks.get(.labels).head) |node| self.label = node.value;
-
-        const stack_flags: FlagBits = if (view.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
-        self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);
-
-        if (self.flags.background) {
-            self.color = view.stacks.get(.background).head.?.value;
-        }
-
-        if (self.flags.border) {
-            self.border = view.stacks.get(.border).head.?.value;
-            self.thickness = view.stacks.get(.thickness).head.?.value;
-        }
-
-        self.last_frame = view.frame;
-    }
-
-    pub fn reset(self: *Box) void {
-        self.children = .empty;
-        self.child_count = 0;
-        self.next = null;
-        self.prev = null;
-        self.parent = null;
-
-        self.text_dim = .{};
-        self.text_padding = 0.0;
-        self.text_align = .left;
-        self.text_color = @splat(0.0);
-        self.thickness = 0.0;
-        self.axis = .x;
-        self.sizing = @splat(.none);
-        self.shrink = @splat(0.0);
-        self.color = @splat(0.0);
-        self.border = @splat(0.0);
-        self.radius = @splat(0.0);
-        self.scale = 1.0;
-        self.flags = .{};
-        self.string = null;
-        self.run = null;
-    }
-
-    pub fn nextPre(self: *Box) ?*Box {
-        if (self.children.first) |child| return child;
-
-        var ancestor = self;
-        while (true) {
-            if (ancestor.next) |sibling| return sibling;
-            ancestor = ancestor.parent orelse return null;
-        }
-    }
-
-    pub fn firstPost(self: *Box) *Box {
-        var bx = self;
-        while (bx.children.first) |child| bx = child;
-        return bx;
-    }
-
-    pub fn nextPost(self: *Box) ?*Box {
-        return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
-    }
-};
 
 const Animation = struct {
     next: ?*Animation = null,
@@ -1179,25 +1056,6 @@ const Spring = struct {
     }
 };
 
-const Cached = struct {
-    next: ?*Cached = null,
-    prev: ?*Cached = null,
-};
-
-pub const TextAlign = enum { left, center, right };
-
-pub const Axis = enum(u1) { x = 0, y = 1 };
-
-pub const Sizing = union(enum) {
-    pub const none: Sizing = .{ .fixed = 0 };
-    pub const grow: Sizing = .{ .percent = 1 };
-
-    fit,
-    text: f32,
-    fixed: f32,
-    percent: f32,
-};
-
 pub const Signal = packed struct {
     const none: @This() = .{
         .hot = false,
@@ -1216,4 +1074,184 @@ pub const Signal = packed struct {
     mouse_pressed: bool,
     mouse_released: bool,
     clicked: bool,
+};
+
+pub const Flags = packed struct {
+    overflow: u2 = 0,
+    mouse: bool = false,
+    background: bool = false,
+    border: bool = false,
+    text: bool = false,
+    animate: bool = false,
+};
+
+pub const Box = struct {
+    children: DoublyLinkedList(Box),
+    child_count: u8,
+
+    next: ?*Box,
+    prev: ?*Box,
+    parent: ?*Box,
+
+    key: ?u64,
+    cached: Cached,
+    last_frame: u64,
+
+    axis: Axis,
+    scale: f32,
+    sizing: [2]Sizing,
+    shrink: [2]f32,
+    color: [4]f32,
+    border: [4]f32,
+    thickness: f32,
+    flags: Flags,
+    radius: [4]f32,
+    font_size: f32,
+    font_family: u64,
+    text_color: [4]f32,
+    text_align: TextAlign,
+    text_padding: f32,
+    label: u64,
+    string: ?[]const u8,
+    run: ?font.Run,
+    text_dim: font.Dimension,
+    shift: [2]f32,
+
+    size: [2]f32,
+    position: [2]f32,
+    rect: [2][2]f32,
+    bounds: [2]f32,
+
+    pub const Options = struct {
+        flags: Flags = .{},
+        str: ?[]const u8 = null,
+    };
+
+    const FlagBits = @typeInfo(Flags).@"struct".backing_integer.?;
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, cached: *Cached) bool {
+            const bx: *Box = @fieldParentPtr("cached", cached);
+            return k == bx.key;
+        }
+    };
+
+    pub const none: Box = .{
+        .label = 0,
+        .shift = @splat(0.0),
+        .text_dim = .{},
+        .scale = 1.0,
+        .text_padding = 0.0,
+        .text_align = .left,
+        .run = null,
+        .string = null,
+        .font_family = 0,
+        .font_size = 0.0,
+        .rect = @splat(@splat(0.0)),
+        .cached = .{},
+        .children = .empty,
+        .child_count = 0,
+        .next = null,
+        .prev = null,
+        .parent = null,
+        .axis = .x,
+        .last_frame = 0,
+        .sizing = @splat(.none),
+        .shrink = @splat(0.0),
+        .color = @splat(0.0),
+        .text_color = @splat(0.0),
+        .flags = .{},
+        .size = @splat(0.0),
+        .position = @splat(0.0),
+        .bounds = @splat(0.0),
+        .key = null,
+        .radius = @splat(0.0),
+        .border = @splat(0.0),
+        .thickness = 0.0,
+    };
+
+    fn build(self: *Box, view: *View, flags: Flags) void {
+        if (view.stacks.get(.parent).head) |p| {
+            p.value.child_count += 1;
+            p.value.children.append(self);
+            self.parent = p.value;
+        }
+
+        if (view.stacks.get(.axis).head) |node| self.axis = node.value;
+        if (view.stacks.get(.width).head) |node| self.sizing[0] = node.value;
+        if (view.stacks.get(.height).head) |node| self.sizing[1] = node.value;
+        if (view.stacks.get(.radius).head) |node| self.radius = node.value;
+        if (view.stacks.get(.font_size).head) |node| self.font_size = node.value;
+        if (view.stacks.get(.font_family).head) |node| self.font_family = node.value;
+        if (view.stacks.get(.text_color).head) |node| self.text_color = node.value;
+        if (view.stacks.get(.scale).head) |node| self.scale = node.value;
+        if (view.stacks.get(.text_align).head) |node| self.text_align = node.value;
+        if (view.stacks.get(.text_padding).head) |node| self.text_padding = node.value;
+        if (view.stacks.get(.width_shrink).head) |node| self.shrink[0] = clamp(node.value, 0.0, 1.0);
+        if (view.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
+        if (view.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
+        if (view.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
+        if (view.stacks.get(.labels).head) |node| self.label = node.value;
+
+        const stack_flags: FlagBits = if (view.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
+        self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);
+
+        if (self.flags.background) {
+            self.color = view.stacks.get(.background).head.?.value;
+        }
+
+        if (self.flags.border) {
+            self.border = view.stacks.get(.border_color).head.?.value;
+            self.thickness = view.stacks.get(.thickness).head.?.value;
+        }
+
+        self.last_frame = view.frame;
+    }
+
+    pub fn reset(self: *Box) void {
+        self.children = .empty;
+        self.child_count = 0;
+        self.next = null;
+        self.prev = null;
+        self.parent = null;
+
+        self.text_dim = .{};
+        self.text_padding = 0.0;
+        self.text_align = .left;
+        self.text_color = @splat(0.0);
+        self.thickness = 0.0;
+        self.axis = .x;
+        self.sizing = @splat(.none);
+        self.shrink = @splat(0.0);
+        self.color = @splat(0.0);
+        self.border = @splat(0.0);
+        self.radius = @splat(0.0);
+        self.scale = 1.0;
+        self.flags = .{};
+        self.string = null;
+        self.run = null;
+    }
+
+    pub fn nextPre(self: *Box) ?*Box {
+        if (self.children.first) |child| return child;
+
+        var ancestor = self;
+        while (true) {
+            if (ancestor.next) |sibling| return sibling;
+            ancestor = ancestor.parent orelse return null;
+        }
+    }
+
+    pub fn firstPost(self: *Box) *Box {
+        var bx = self;
+        while (bx.children.first) |child| bx = child;
+        return bx;
+    }
+
+    pub fn nextPost(self: *Box) ?*Box {
+        return if (self.next) |sibling| sibling.firstPost() else self.parent orelse return null;
+    }
 };

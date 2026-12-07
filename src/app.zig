@@ -18,10 +18,10 @@ const Key = slotmap.Key;
 const Display = @import("display.zig");
 const embedded = @import("embedded.zig");
 const font = @import("font.zig");
+const global = @import("global.zig");
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
-const global = @import("global.zig");
 
 const log = std.log.scoped(.app);
 
@@ -86,6 +86,7 @@ pub fn display() !void {
     win.poll();
     while (win.popEvent()) |evt| {
         const window_state: *WindowState = @ptrCast(@alignCast(evt.win.userdata()));
+        view.select(&window_state.view);
 
         switch (evt.data) {
             .window_update => |update| {
@@ -94,7 +95,7 @@ pub fn display() !void {
                 }
             },
             .mouse_button => |data| {
-                try window_state.view.pushEvt(.{ .mouse_button = data });
+                try view.pushEvt(.{ .mouse_button = data });
             },
             else => {},
         }
@@ -202,27 +203,37 @@ pub fn render() !void {
 }
 
 pub fn renderWindow(window_state: *WindowState) !void {
-    const label: [2][]const u8 = .{
-        "some",
-        "none",
-    };
+    view.select(&window_state.view);
 
-    try window_state.view.pushColor(&label, @splat(0.0));
+    const label: []const []const u8 = &.{"background"};
+
+    try view.pushColor(label, .{ 0.0118, 0.00784, 0.00784, 1.0 });
 
     {
-        view.begin(&window_state.view, window_state.win, window_state.resize, app.collection);
+        view.begin(window_state.win, window_state.resize, app.collection);
         defer view.end();
 
-        view.background(.{ 1.0, 0.0, 0.0, 1.0 });
-        view.height(.grow);
+        view.attr(.height, .grow);
         view.spacer(.{ .fixed = 100 }, 0.0);
 
         {
-            view.shrink(1.0);
-            view.background(.{ 0.0118, 0.00784, 0.00784, 1.0 });
-            view.textColor(.{ 1.0, 1.0, 1.0, 1.0 });
-            view.textAlign(.right);
-            view.label("test_label");
+            view.attrs(.{
+                .shrink = 1.0,
+                .background = view.color("background"),
+                .text_color = .{ 1.0, 1.0, 1.0, 1.0 },
+                .text_align = .right,
+                .label = "test_label",
+            });
+
+            view.pushAttr(.parent, view.box(.{ .flags = .{ .background = true } }));
+            view.spacer(.grow, 1.0);
+
+            defer {
+                view.spacer(.grow, 1.0);
+                view.popAttr(.parent);
+            }
+
+            view.attr(.axis, .y);
 
             view.pushAttr(.parent, view.box(.{}));
             view.spacer(.grow, 1.0);
@@ -232,30 +243,21 @@ pub fn renderWindow(window_state: *WindowState) !void {
                 view.popAttr(.parent);
             }
 
-            view.col();
-
-            view.pushAttr(.parent, view.box(.{}));
-            view.spacer(.grow, 1.0);
-
-            defer {
-                view.spacer(.grow, 1.0);
-                view.popAttr(.parent);
-            }
-
-            view.size(.{ .text = 100.0 });
-            view.rounded(12.0);
-            view.background(.{ 1.0, 0.647, 0.0, 1.0 });
-            view.border(2, .{ 1.0, 0.0, 0.0, 1.0 });
-            view.textColor(.{ 1.0, 0.0, 0.0, 1.0 });
-            view.textAlign(.center);
+            view.attrs(.{
+                .rounded = 12.0,
+                .size = .{ .text = 100.0 },
+                .background = .{ 1.0, 0.647, 0.0, 1.0 },
+                .border = .{ 2.0, .{ 1.0, 0.0, 0.0, 1.0 } },
+                .text_color = .{ 1.0, 0.0, 0.0, 1.0 },
+                .text_align = .center,
+            });
 
             if (view.button("Hello@@@orange").clicked) {
                 log.debug("orange got clicked", .{});
             }
         }
 
-        view.background(.{ 0.0, 0.0, 1.0, 1.0 });
-        view.height(.grow);
+        view.attr(.height, .grow);
         view.spacer(.{ .fixed = 100.0 }, 0.0);
     }
 
