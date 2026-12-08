@@ -202,13 +202,18 @@ pub fn render() !void {
     app.frame += 1;
 }
 
+var clicked: u64 = 0;
+
 pub fn renderWindow(window_state: *WindowState) !void {
     view.select(&window_state.view);
 
     const colors: []const struct { []const []const u8, [4]f32 } = &.{
         .{ &.{"background"}, .{ 0.0118, 0.00784, 0.00784, 1.0 } },
-        .{ &.{"button"}, .{ 1.0, 0.647, 0.0, 1.0 } },
-        .{ &.{ "error", "button" }, .{ 1.0, 0.0, 0.0, 1.0 } },
+        .{ &.{ "button", "background" }, .{ 1.0, 0.647, 0.0, 1.0 } },
+        .{ &.{ "button", "border" }, .{ 1.0, 0.0, 0.0, 1.0 } },
+        .{ &.{ "button", "text" }, .{ 1.0, 0.0, 0.0, 1.0 } },
+        .{ &.{ "error", "button", "background" }, .{ 0.0, 1.0, 0.0, 1.0 } },
+        .{ &.{ "error", "button", "border" }, .{ 1.0, 1.0, 1.0, 1.0 } },
     };
 
     for (colors) |color| {
@@ -223,12 +228,10 @@ pub fn renderWindow(window_state: *WindowState) !void {
         view.spacer(.{ .fixed = 100 }, 0.0);
 
         {
-            view.attrs(.{
-                .shrink = 1.0,
-                .background = view.color("background"),
-                .text_color = .{ 1.0, 1.0, 1.0, 1.0 },
-                .text_align = .right,
-            });
+            view.attr(.shrink, 1.0);
+            view.attr(.background, view.color("background"));
+            view.attr(.text_color, .{ 1.0, 1.0, 1.0, 1.0 });
+            view.attr(.text_align, .right);
 
             view.pushAttr(.parent, view.box(.{ .flags = .{ .background = true } }));
             view.spacer(.grow, 1.0);
@@ -248,17 +251,21 @@ pub fn renderWindow(window_state: *WindowState) !void {
                 view.popAttr(.parent);
             }
 
-            view.attrs(.{
-                .rounded = 12.0,
-                .size = .{ .text = 100.0 },
-                .border = .{ 2.0, .{ 1.0, 0.0, 0.0, 1.0 } },
-                .text_color = .{ 1.0, 0.0, 0.0, 1.0 },
-                .text_align = .center,
-                .label = "error",
-            });
+            if (clicked % 2 == 1) {
+                view.pushAttr(.label, "error");
+            }
+            defer if (clicked % 2 == 1) {
+                view.popAttr(.label);
+            };
 
-            if (view.button("Hello@@@orange").clicked) {
+            view.attr(.rounded, 12.0);
+            view.attr(.size, .{ .text = 100.0 });
+            view.attr(.thickness, 2.0);
+            view.attr(.text_align, .center);
+
+            if (view.button(view.fmt("{}@@@orange", .{clicked})).clicked) {
                 log.debug("orange got clicked", .{});
+                clicked += 1;
             }
         }
 

@@ -156,20 +156,16 @@ pub fn begin(window: Window, resize: bool, fnt: u64) void {
         local.mouse = window.mouse() catch .{ -1.0, -1.0 };
     }
 
-    attrs(.{
-        .width = .{ .fixed = window_size[0] },
-        .height = .{ .fixed = window_size[1] },
-    });
+    attr(.width, .{ .fixed = window_size[0] });
+    attr(.height, .{ .fixed = window_size[1] });
 
     local.root = box(.{});
 
-    pushAttrs(.{
-        .parent = local.root orelse unreachable,
-        .size = .fit,
-        .font_family = fnt,
-        .font_size = 32.0,
-        .label = root_label,
-    });
+    pushAttr(.parent, local.root orelse unreachable);
+    pushAttr(.size, .fit);
+    pushAttr(.font_family, fnt);
+    pushAttr(.font_size, 32.0);
+    pushAttr(.label, root_label);
 
     var iter = local.animations.iterator();
     while (iter.next()) |animation| {
@@ -325,12 +321,12 @@ pub fn end() void {
 
             current.bounds[axis] = bounds;
 
-            const _shift = current.shift[axis];
+            const shift = current.shift[axis];
             const center = (current.rect[0][axis] + current.rect[1][axis]) * 0.5;
             const half_size = (current.rect[1][axis] - current.rect[0][axis]) * 0.5 * current.scale;
 
-            current.rect[0][axis] = @floor(center - half_size + _shift);
-            current.rect[1][axis] = @floor(center + half_size + _shift);
+            current.rect[0][axis] = @floor(center - half_size + shift);
+            current.rect[1][axis] = @floor(center + half_size + shift);
         }
     }
 
@@ -512,10 +508,8 @@ pub fn signal(bx: *Box) Signal {
 }
 
 pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
-    const frame_arena = local.frameArena();
-
     const required = std.fmt.count(format, args);
-    const buffer = frame_arena.alloc(u8, required) catch @panic("OOM");
+    const buffer = farena().alloc(u8, required) catch @panic("OOM");
 
     return mem.print(buffer, format, args) catch unreachable;
 }
@@ -634,14 +628,6 @@ pub fn pushAttr(comptime field: StackField, value: @FieldType(Attributes, @tagNa
     resolveAttrNode(field, value, false);
 }
 
-pub fn pushAttrs(values: anytype) void {
-    inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |field| {
-        const stack_field = @field(StackField, field);
-
-        pushAttr(stack_field, resolveAttribute(field, @field(values, field)));
-    }
-}
-
 pub fn popAttr(comptime field: StackField) void {
     assert(local.pop_flags & stackFlag(field) == 0);
 
@@ -650,37 +636,6 @@ pub fn popAttr(comptime field: StackField) void {
 
 pub fn attr(comptime field: StackField, value: @FieldType(Attributes, @tagName(field))) void {
     resolveAttrNode(field, value, true);
-}
-
-pub fn attrs(values: anytype) void {
-    inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |field| {
-        const stack_field = @field(StackField, field);
-
-        attr(stack_field, resolveAttribute(field, @field(values, field)));
-    }
-}
-
-fn resolveAttribute(
-    comptime name: []const u8,
-    value: anytype,
-) @FieldType(Attributes, name) {
-    const T = @FieldType(Attributes, name);
-
-    if (T == Sizing) {
-        const info = @typeInfo(@TypeOf(value));
-
-        if (info == .@"struct") {
-            if (info.@"struct".field_names.len != 1) {
-                @compileError("Expected a single Sizing variant");
-            }
-
-            inline for (info.@"struct".field_names) |field| {
-                return @unionInit(Sizing, field, @field(value, field));
-            }
-        }
-    }
-
-    return value;
 }
 
 fn stackFlag(field: StackField) u64 {
@@ -818,7 +773,10 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
 }
 
 pub fn button(str: []const u8) Signal {
-    attr(.background, color("button"));
+    attr(.label, "button");
+    attr(.background, color("background"));
+    attr(.border_color, color("border"));
+    attr(.text_color, color("text"));
 
     const bx = box(.{
         .str = str,
