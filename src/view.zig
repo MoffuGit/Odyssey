@@ -942,12 +942,9 @@ const EventNode = struct {
 const Event = union(enum) {
     none,
     key: win.Key,
-    key_char: u32,
     mouse_motion: win.MouseMotion,
     mouse_button: win.MouseButton,
     mouse_scroll: [2]f32,
-    data_drop,
-    data_drag,
 };
 
 pub const Attributes = union(enum) {
