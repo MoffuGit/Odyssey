@@ -207,6 +207,16 @@ pub const Property = struct {
         };
     }
 
+    pub fn nextPre(self: *Property) ?*Property {
+        if (self.childrens.first) |child| return child;
+
+        var ancestor = self;
+        while (true) {
+            if (ancestor.next) |sibling| return sibling;
+            ancestor = ancestor.parent orelse return null;
+        }
+    }
+
     pub const Context = struct {
         pub fn hash(_: @This(), k: u64) u64 {
             return k;
