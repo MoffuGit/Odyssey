@@ -205,9 +205,15 @@ pub fn render() !void {
 pub fn renderWindow(window_state: *WindowState) !void {
     view.select(&window_state.view);
 
-    const label: []const []const u8 = &.{"background"};
+    const colors: []const struct { []const []const u8, [4]f32 } = &.{
+        .{ &.{"background"}, .{ 0.0118, 0.00784, 0.00784, 1.0 } },
+        .{ &.{"button"}, .{ 1.0, 0.647, 0.0, 1.0 } },
+        .{ &.{ "error", "button" }, .{ 1.0, 0.0, 0.0, 1.0 } },
+    };
 
-    try view.pushColor(label, .{ 0.0118, 0.00784, 0.00784, 1.0 });
+    for (colors) |color| {
+        try view.pushColor(color[0], color[1]);
+    }
 
     {
         view.begin(window_state.win, window_state.resize, app.collection);
@@ -222,7 +228,6 @@ pub fn renderWindow(window_state: *WindowState) !void {
                 .background = view.color("background"),
                 .text_color = .{ 1.0, 1.0, 1.0, 1.0 },
                 .text_align = .right,
-                .label = "test_label",
             });
 
             view.pushAttr(.parent, view.box(.{ .flags = .{ .background = true } }));
@@ -246,10 +251,10 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.attrs(.{
                 .rounded = 12.0,
                 .size = .{ .text = 100.0 },
-                .background = .{ 1.0, 0.647, 0.0, 1.0 },
                 .border = .{ 2.0, .{ 1.0, 0.0, 0.0, 1.0 } },
                 .text_color = .{ 1.0, 0.0, 0.0, 1.0 },
                 .text_align = .center,
+                .label = "error",
             });
 
             if (view.button("Hello@@@orange").clicked) {
@@ -270,19 +275,19 @@ pub fn renderWindow(window_state: *WindowState) !void {
         };
 
         var node = window_state.view.root;
-        while (node) |block| : (node = block.nextPre()) {
-            const rect = block.rect[0] ++ block.rect[1];
-            const flags = block.flags;
+        while (node) |box| : (node = box.nextPre()) {
+            const rect = box.rect[0] ++ box.rect[1];
+            const flags = box.flags;
 
             if (flags.background) {
                 try frame.rect(.{
                     .position = rect,
                     .src_position = undefined,
-                    .color_0 = block.color,
-                    .color_1 = block.color,
-                    .color_2 = block.color,
-                    .color_3 = block.color,
-                    .corner_rads = block.radius,
+                    .color_0 = box.color,
+                    .color_1 = box.color,
+                    .color_2 = box.color,
+                    .color_3 = box.color,
+                    .corner_rads = box.radius,
                 });
             }
 
@@ -290,21 +295,21 @@ pub fn renderWindow(window_state: *WindowState) !void {
                 try frame.rect(.{
                     .position = rect,
                     .src_position = undefined,
-                    .color_0 = block.border,
-                    .color_1 = block.border,
-                    .color_2 = block.border,
-                    .color_3 = block.border,
-                    .corner_rads = block.radius,
+                    .color_0 = box.border,
+                    .color_1 = box.border,
+                    .color_2 = box.border,
+                    .color_3 = box.border,
+                    .corner_rads = box.radius,
                     .style = .{
-                        .border_thickness = block.thickness,
+                        .border_thickness = box.thickness,
                     },
                 });
             }
 
-            if (block.run) |r| {
+            if (box.run) |r| {
                 const pieces = r.pieces;
-                const font_size = block.font_size * block.scale;
-                var cursor_x, var cursor_y = view.textPosition(block);
+                const font_size = box.font_size * box.scale;
+                var cursor_x, var cursor_y = view.textPosition(box);
 
                 for (pieces) |piece| {
                     const glyph = font.getGlyph(piece.tag, piece.index, font_size) catch continue;
@@ -332,10 +337,10 @@ pub fn renderWindow(window_state: *WindowState) !void {
 
                     try frame.rect(.{
                         .position = .{ x, y, x + width, y + height },
-                        .color_0 = block.text_color,
-                        .color_1 = block.text_color,
-                        .color_2 = block.text_color,
-                        .color_3 = block.text_color,
+                        .color_0 = box.text_color,
+                        .color_1 = box.text_color,
+                        .color_2 = box.text_color,
+                        .color_3 = box.text_color,
                         .src_position = position,
                         .style = .{
                             .omit_src = 0.0,

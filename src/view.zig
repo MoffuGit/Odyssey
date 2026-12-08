@@ -753,17 +753,55 @@ pub fn colorFromKey(key: u64, extra_labels: []const []const u8) [4]f32 {
         k = keyFromString(k, lb) orelse unreachable;
     }
 
-    const pattern: ?*Pattern = if (local.pattern_cache.get(k)) |c| @fieldParentPtr("cached", c) else null;
+    var pattern: ?*Pattern = if (local.pattern_cache.get(k)) |c| @fieldParentPtr("cached", c) else null;
 
     if (pattern == null or pattern.?.last_frame < local.frame) {
-        const labels = local.labels_cache.get(key) orelse return @splat(1.0);
-        _ = labels;
+        const labels = if (local.labels_cache.get(key)) |c| c.labels else &.{root_label};
 
-        // const theme = local.theme;
-        // var c: ?Color = null;
+        const theme = local.theme;
+
+        var res: ?*Color = null;
+        var best: u64 = 0;
+
+        var iter = theme.colors.iterator();
+        while (iter.next()) |c| {
+            var seen: u64 = 0;
+            for (c.labels) |lb| {
+                for (labels) |s_lb| {
+                    if (mem.eql(u8, s_lb, lb)) {
+                        seen += 1;
+                    }
+                }
+                for (extra_labels) |e_lb| {
+                    if (mem.eql(u8, e_lb, lb)) {
+                        seen += 1;
+                    }
+                }
+            }
+
+            if (seen > best) {
+                best = seen;
+                res = c;
+            }
+        }
+
+        if (pattern) |p| {
+            p.last_frame = local.frame;
+            p.value = res.?.value;
+        } else {
+            const new = local.arena.allocator().create(Pattern) catch @panic("OOM");
+            new.* = .{
+                .value = res.?.value,
+                .key = key,
+                .last_frame = local.frame,
+            };
+            local.pattern_cache.insert(key, &new.cached);
+
+            pattern = new;
+        }
     }
 
-    return @splat(1.0);
+    return pattern.?.value;
 }
 
 pub fn spacer(sizing: Sizing, factor: f32) void {
@@ -780,6 +818,8 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
 }
 
 pub fn button(str: []const u8) Signal {
+    attr(.background, color("button"));
+
     const bx = box(.{
         .str = str,
         .flags = .{
