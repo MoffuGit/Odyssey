@@ -47,7 +47,7 @@ pub const View = struct {
     stacks: Stacks,
     pop_flags: u64,
 
-    theme: Theme,
+    theme: *Theme,
 
     hot: ?u64,
     active: ?u64,
@@ -80,7 +80,7 @@ pub const View = struct {
             .pattern_cache = undefined,
             .animations = .empty,
             .animation_cache = undefined,
-            .theme = .empty,
+            .theme = undefined,
             .events = .empty,
         };
 
@@ -114,36 +114,18 @@ pub fn pushEvt(evt: Event) !void {
     local.events.append(node);
 }
 
-pub fn pushColor(labels: []const []const u8, value: [4]f32) !void {
-    const f_arena = farena();
-
-    const node = try f_arena.create(Color);
-
-    const dupe = try f_arena.dupe([]const u8, labels);
-
-    for (0..labels.len) |idx| {
-        dupe[idx] = try f_arena.dupe(u8, labels[idx]);
-    }
-
-    node.* = .{
-        .labels = dupe,
-        .value = value,
-    };
-
-    local.theme.colors.append(node);
-}
-
 fn farena() Allocator {
     return local.frame_arenas[local.frame % local.frame_arenas.len].allocator();
 }
 
-pub fn begin(window: Window, resize: bool, fnt: u64) void {
+pub fn begin(window: Window, theme: *Theme, resize: bool, fnt: u64) void {
     const chunks = local.chunks.allocator();
     const monitor = window.monitor();
     const window_size = window.size() catch .{ 0.0, 0.0 };
 
     local.dt = 1.0 / monitor.refreshRate();
     local.root = null;
+    local.theme = theme;
     local.stacks = .empty;
     local.pop_flags = 0;
     local.box_count = 0;
@@ -369,12 +351,15 @@ pub fn end() void {
 
     local.frame += 1;
     local.events = .empty;
-    local.theme = .empty;
     local.labels_cache.reset();
 
     const frame_index = local.frame % local.frame_arenas.len;
 
     _ = local.frame_arenas[frame_index].reset(.retain_capacity);
+}
+
+pub fn is_hot(bx: *Box) bool {
+    return if (bx.key) |key| key == local.hot else false;
 }
 
 pub fn activeSeed() u64 {
@@ -701,34 +686,34 @@ pub fn color(lb: []const u8) [4]f32 {
     return colorFromKey(node.value, &.{lb});
 }
 
-pub fn colorFromKey(key: u64, extra_labels: []const []const u8) [4]f32 {
-    var k = key;
+pub fn colorFromKey(labels_key: u64, extra_labels: []const []const u8) [4]f32 {
+    var key = labels_key;
 
     for (extra_labels) |lb| {
-        k = keyFromString(k, lb) orelse unreachable;
+        key = keyFromString(key, lb) orelse unreachable;
     }
 
-    var pattern: ?*Pattern = if (local.pattern_cache.get(k)) |c| @fieldParentPtr("cached", c) else null;
+    var pattern: ?*Pattern = if (local.pattern_cache.get(key)) |c| @fieldParentPtr("cached", c) else null;
 
     if (pattern == null or pattern.?.last_frame < local.frame) {
-        const labels = if (local.labels_cache.get(key)) |c| c.labels else &.{root_label};
+        const labels = if (local.labels_cache.get(labels_key)) |c| c.labels else &.{root_label};
 
         const theme = local.theme;
 
-        var res: ?*Color = null;
+        var res: [4]f32 = @splat(0.0);
         var best: u64 = 0;
 
         var iter = theme.colors.iterator();
         while (iter.next()) |c| {
             var seen: u64 = 0;
-            for (c.labels) |lb| {
-                for (labels) |s_lb| {
-                    if (mem.eql(u8, s_lb, lb)) {
+            for (c.labels) |c_label| {
+                for (labels) |label| {
+                    if (mem.eql(u8, label, c_label)) {
                         seen += 1;
                     }
                 }
-                for (extra_labels) |e_lb| {
-                    if (mem.eql(u8, e_lb, lb)) {
+                for (extra_labels) |label| {
+                    if (mem.eql(u8, label, c_label)) {
                         seen += 1;
                     }
                 }
@@ -736,17 +721,17 @@ pub fn colorFromKey(key: u64, extra_labels: []const []const u8) [4]f32 {
 
             if (seen > best) {
                 best = seen;
-                res = c;
+                res = c.value;
             }
         }
 
         if (pattern) |p| {
             p.last_frame = local.frame;
-            p.value = res.?.value;
+            p.value = res;
         } else {
             const new = local.arena.allocator().create(Pattern) catch @panic("OOM");
             new.* = .{
-                .value = res.?.value,
+                .value = res,
                 .key = key,
                 .last_frame = local.frame,
             };
@@ -783,6 +768,9 @@ pub fn button(str: []const u8) Signal {
             .animate = true,
             .background = true,
             .border = true,
+            .effects = .{
+                .hot = true,
+            },
         },
     });
 
@@ -904,14 +892,14 @@ pub const Sizing = union(enum) {
     percent: f32,
 };
 
-const Color = struct {
+pub const Color = struct {
     next: ?*Color = null,
 
     labels: [][]const u8,
     value: [4]f32,
 };
 
-const Theme = struct {
+pub const Theme = struct {
     pub const empty: Theme = .{
         .colors = .empty,
     };
@@ -1075,6 +1063,11 @@ pub const Flags = packed struct {
     border: bool = false,
     text: bool = false,
     animate: bool = false,
+    effects: Effects = .{},
+};
+
+const Effects = packed struct {
+    hot: bool = false,
 };
 
 pub const Box = struct {
@@ -1103,7 +1096,7 @@ pub const Box = struct {
     text_color: [4]f32,
     text_align: TextAlign,
     text_padding: f32,
-    label: u64,
+    label_key: u64,
     string: ?[]const u8,
     run: ?font.Run,
     text_dim: font.Dimension,
@@ -1132,7 +1125,7 @@ pub const Box = struct {
     };
 
     pub const none: Box = .{
-        .label = 0,
+        .label_key = 0,
         .shift = @splat(0.0),
         .text_dim = .{},
         .scale = 1.0,
@@ -1181,7 +1174,7 @@ pub const Box = struct {
         if (local.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
         if (local.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
         if (local.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
-        if (local.stacks.get(.labels).head) |node| self.label = node.value;
+        if (local.stacks.get(.labels).head) |node| self.label_key = node.value;
 
         const stack_flags: FlagBits = if (local.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
         self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);

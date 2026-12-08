@@ -126,9 +126,6 @@ pub fn display() !void {
     }
 
     try render();
-
-    _ = app.frame_arena.reset(.retain_capacity);
-    app.cmds = .empty;
 }
 
 fn windowResize(event: win.Event) void {
@@ -199,7 +196,13 @@ pub fn render() !void {
 
     if (app.window_states.is_empty()) app.quit = true;
 
+    _ = app.frame_arena.reset(.retain_capacity);
+    app.cmds = .empty;
     app.frame += 1;
+}
+
+pub fn farena() Allocator {
+    return app.frame_arena.allocator();
 }
 
 var clicked: u64 = 0;
@@ -212,16 +215,34 @@ pub fn renderWindow(window_state: *WindowState) !void {
         .{ &.{ "button", "background" }, .{ 1.0, 0.647, 0.0, 1.0 } },
         .{ &.{ "button", "border" }, .{ 1.0, 0.0, 0.0, 1.0 } },
         .{ &.{ "button", "text" }, .{ 1.0, 0.0, 0.0, 1.0 } },
+        .{ &.{ "button", "hover" }, .{ 0.0, 0.0, 1.0, 1.0 } },
         .{ &.{ "error", "button", "background" }, .{ 0.0, 1.0, 0.0, 1.0 } },
         .{ &.{ "error", "button", "border" }, .{ 1.0, 1.0, 1.0, 1.0 } },
     };
 
+    var theme: view.Theme = .empty;
+
     for (colors) |color| {
-        try view.pushColor(color[0], color[1]);
+        const f_arena = farena();
+
+        const node = try f_arena.create(view.Color);
+
+        const dupe = try f_arena.dupe([]const u8, color.@"0");
+
+        for (0..color.@"0".len) |idx| {
+            dupe[idx] = try f_arena.dupe(u8, color.@"0"[idx]);
+        }
+
+        node.* = .{
+            .labels = dupe,
+            .value = color.@"1",
+        };
+
+        theme.colors.append(node);
     }
 
     {
-        view.begin(window_state.win, window_state.resize, app.collection);
+        view.begin(window_state.win, &theme, window_state.resize, app.collection);
         defer view.end();
 
         view.attr(.height, .grow);
@@ -285,15 +306,23 @@ pub fn renderWindow(window_state: *WindowState) !void {
         while (node) |box| : (node = box.nextPre()) {
             const rect = box.rect[0] ++ box.rect[1];
             const flags = box.flags;
+            const effects = flags.effects;
+            const is_hot = view.is_hot(box);
 
             if (flags.background) {
+                var color: [4]f32 = @splat(0.0);
+                if (effects.hot and is_hot) {
+                    color = view.colorFromKey(box.label_key, &.{"hover"});
+                } else {
+                    color = box.color;
+                }
                 try frame.rect(.{
                     .position = rect,
                     .src_position = undefined,
-                    .color_0 = box.color,
-                    .color_1 = box.color,
-                    .color_2 = box.color,
-                    .color_3 = box.color,
+                    .color_0 = color,
+                    .color_1 = color,
+                    .color_2 = color,
+                    .color_3 = color,
                     .corner_rads = box.radius,
                 });
             }
