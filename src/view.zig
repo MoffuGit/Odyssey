@@ -40,6 +40,7 @@ pub const View = struct {
 
     dt: f32,
     mouse: [2]f32,
+    drag: [2]f32,
 
     box_count: u64,
     root: ?*Box,
@@ -62,6 +63,7 @@ pub const View = struct {
 
     pub fn init(self: *View) !void {
         self.* = .{
+            .drag = @splat(0.0),
             .arena = .init(global.gpa),
             .frame = 0,
             .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
@@ -432,10 +434,13 @@ pub fn setDisplayString(bx: *Box, str: []const u8) void {
     bx.text_dim = font.dimension(run.pieces, bx.font_size);
 }
 
-pub fn signal(bx: *Box) Signal {
-    assert(bx.key != null);
+pub fn dragDelta() [2]f32 {
+    return .{ local.mouse[0] - local.drag[0], local.mouse[1] - local.drag[1] };
+}
 
+pub fn signal(bx: *Box) Signal {
     const flags = bx.flags;
+    const key = bx.key orelse unreachable;
 
     var sign: Signal = .none;
 
@@ -458,6 +463,7 @@ pub fn signal(bx: *Box) Signal {
                     consumed = true;
                     local.hot = bx.key;
                     local.active = bx.key;
+                    local.drag = mouse;
                     sign.mouse_pressed = true;
                 }
 
@@ -510,9 +516,11 @@ pub fn signal(bx: *Box) Signal {
         sign.mouse_over = true;
     }
 
-    if (bx.key) |key| {
-        sign.hot = key == local.hot;
-        sign.active = key == local.active;
+    sign.hot = key == local.hot;
+    sign.active = key == local.active;
+
+    if (flags.mouse and sign.active) {
+        sign.dragging = true;
     }
 
     return sign;
@@ -592,6 +600,7 @@ pub fn pushAttrNode(
     assert(field != .size);
     assert(field != .border);
     assert(field != .rounded);
+    assert(field != .shift);
 
     const node = farena().create(Node(field)) catch @panic("OOM");
     node.* = .{ .value = value };
@@ -630,6 +639,10 @@ pub fn resolveAttrNode(
         .border => {
             pushAttrNode(.thickness, value[0], once);
             pushAttrNode(.border_color, value[1], once);
+        },
+        .shift => {
+            pushAttrNode(.shift_x, value, once);
+            pushAttrNode(.shift_y, value, once);
         },
         else => pushAttrNode(field, value, once),
     }
@@ -971,6 +984,7 @@ pub const Attributes = union(enum) {
     scale: f32,
     shift_x: f32,
     shift_y: f32,
+    shift: f32,
     context: u64,
     labels: u64,
     label: []const u8,
@@ -1068,6 +1082,7 @@ pub const Signal = packed struct {
         .mouse_released = false,
         .clicked = false,
         .active = false,
+        .dragging = false,
     };
 
     hot: bool,
@@ -1077,6 +1092,7 @@ pub const Signal = packed struct {
     mouse_pressed: bool,
     mouse_released: bool,
     clicked: bool,
+    dragging: bool,
 };
 
 pub const Flags = packed struct {

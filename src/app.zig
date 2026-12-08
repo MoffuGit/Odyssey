@@ -210,6 +210,8 @@ pub fn farena() Allocator {
 }
 
 var clicked: u64 = 0;
+var acc: [2]f32 = @splat(0.0);
+var shift: [2]f32 = @splat(0.0);
 
 pub fn renderWindow(window_state: *WindowState) !void {
     view.select(&window_state.view);
@@ -287,10 +289,23 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.attr(.size, .{ .text = 100.0 });
             view.attr(.thickness, 2.0);
             view.attr(.text_align, .center);
+            view.attr(.shift_x, shift[0] + acc[0]);
+            view.attr(.shift_y, shift[1] + acc[1]);
 
-            if (view.button(view.fmt("{}@@@orange", .{clicked})).clicked) {
+            const button = view.button(view.fmt("{}@@@orange", .{clicked}));
+            if (button.clicked) {
                 log.debug("orange got clicked", .{});
                 clicked += 1;
+            }
+
+            if (button.dragging) {
+                acc = view.dragDelta();
+            }
+            if (button.mouse_released) {
+                inline for (0..2) |axis| {
+                    shift[axis] += acc[axis];
+                    acc[axis] = 0;
+                }
             }
         }
 
