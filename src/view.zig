@@ -222,7 +222,7 @@ pub fn end() void {
             switch (current.sizing[axis]) {
                 .fit => {
                     var total: f32 = 0.0;
-                    var children = current.children.first;
+                    var children = current.childrens.first;
                     while (children) |child| : (children = child.next) {
                         if (@backingInt(current.axis) == axis) {
                             total += child.size[axis];
@@ -246,7 +246,7 @@ pub fn end() void {
             if (@backingInt(current.axis) != axis and
                 current.flags.overflow & overflow_mask == 0)
             {
-                var children = current.children.first;
+                var children = current.childrens.first;
                 while (children) |child| : (children = child.next) {
                     const child_size = child.size[axis];
 
@@ -262,7 +262,7 @@ pub fn end() void {
                 var used: f32 = 0.0;
                 var available: f32 = 0.0;
 
-                var children = current.children.first;
+                var children = current.childrens.first;
                 while (children) |child| : (children = child.next) {
                     used += child.size[axis];
                     available += child.size[axis] * child.shrink[axis];
@@ -271,7 +271,7 @@ pub fn end() void {
                 const overflow = used - allowed;
 
                 if (overflow > 0 and available > 0) {
-                    children = current.children.first;
+                    children = current.childrens.first;
 
                     while (children) |child| : (children = child.next) {
                         child.size[axis] -= child.size[axis] *
@@ -282,7 +282,7 @@ pub fn end() void {
             }
 
             if (current.flags.overflow & overflow_mask != 0) {
-                var children = current.children.first;
+                var children = current.childrens.first;
                 while (children) |child| : (children = child.next) {
                     switch (child.sizing[axis]) {
                         .percent => |percent| {
@@ -300,7 +300,7 @@ pub fn end() void {
             var position: f32 = 0.0;
             var bounds: f32 = 0.0;
 
-            var children = current.children.first;
+            var children = current.childrens.first;
             while (children) |child| : (children = child.next) {
                 child.position[axis] = position;
 
@@ -549,7 +549,7 @@ pub fn box(opts: Box.Options) *Box {
         break :bkl bx;
     };
 
-    bx.build(local, opts.flags);
+    bx.build(opts.flags);
 
     inline for (@typeInfo(Stacks.Field).@"enum".field_values) |value| {
         const field: Stacks.Field = @fromBackingInt(value);
@@ -774,9 +774,6 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
 
 pub fn button(str: []const u8) Signal {
     attr(.label, "button");
-    attr(.background, color("background"));
-    attr(.border_color, color("border"));
-    attr(.text_color, color("text"));
 
     const bx = box(.{
         .str = str,
@@ -1081,7 +1078,7 @@ pub const Flags = packed struct {
 };
 
 pub const Box = struct {
-    children: DoublyLinkedList(Box),
+    childrens: DoublyLinkedList(Box),
     child_count: u8,
 
     next: ?*Box,
@@ -1147,7 +1144,7 @@ pub const Box = struct {
         .font_size = 0.0,
         .rect = @splat(@splat(0.0)),
         .cached = .{},
-        .children = .empty,
+        .childrens = .empty,
         .child_count = 0,
         .next = null,
         .prev = null,
@@ -1168,46 +1165,50 @@ pub const Box = struct {
         .thickness = 0.0,
     };
 
-    fn build(self: *Box, view: *View, flags: Flags) void {
-        if (view.stacks.get(.parent).head) |p| {
+    fn build(self: *Box, flags: Flags) void {
+        if (local.stacks.get(.parent).head) |p| {
             p.value.child_count += 1;
-            p.value.children.append(self);
+            p.value.childrens.append(self);
             self.parent = p.value;
         }
 
-        if (view.stacks.get(.axis).head) |node| self.axis = node.value;
-        if (view.stacks.get(.width).head) |node| self.sizing[0] = node.value;
-        if (view.stacks.get(.height).head) |node| self.sizing[1] = node.value;
-        if (view.stacks.get(.radius).head) |node| self.radius = node.value;
-        if (view.stacks.get(.font_size).head) |node| self.font_size = node.value;
-        if (view.stacks.get(.font_family).head) |node| self.font_family = node.value;
-        if (view.stacks.get(.text_color).head) |node| self.text_color = node.value;
-        if (view.stacks.get(.scale).head) |node| self.scale = node.value;
-        if (view.stacks.get(.text_align).head) |node| self.text_align = node.value;
-        if (view.stacks.get(.text_padding).head) |node| self.text_padding = node.value;
-        if (view.stacks.get(.width_shrink).head) |node| self.shrink[0] = clamp(node.value, 0.0, 1.0);
-        if (view.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
-        if (view.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
-        if (view.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
-        if (view.stacks.get(.labels).head) |node| self.label = node.value;
+        if (local.stacks.get(.axis).head) |node| self.axis = node.value;
+        if (local.stacks.get(.width).head) |node| self.sizing[0] = node.value;
+        if (local.stacks.get(.height).head) |node| self.sizing[1] = node.value;
+        if (local.stacks.get(.radius).head) |node| self.radius = node.value;
+        if (local.stacks.get(.scale).head) |node| self.scale = node.value;
+        if (local.stacks.get(.width_shrink).head) |node| self.shrink[0] = clamp(node.value, 0.0, 1.0);
+        if (local.stacks.get(.height_shrink).head) |node| self.shrink[1] = clamp(node.value, 0.0, 1.0);
+        if (local.stacks.get(.shift_x).head) |node| self.shift[0] = node.value;
+        if (local.stacks.get(.shift_y).head) |node| self.shift[1] = node.value;
+        if (local.stacks.get(.labels).head) |node| self.label = node.value;
 
-        const stack_flags: FlagBits = if (view.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
+        const stack_flags: FlagBits = if (local.stacks.get(.flags).head) |node| @bitCast(node.value) else 0;
         self.flags = @bitCast(@as(FlagBits, @bitCast(flags)) | stack_flags);
 
         if (self.flags.background) {
-            self.color = view.stacks.get(.background).head.?.value;
+            self.color = if (local.stacks.get(.background).head) |node| node.value else color("background");
+        }
+
+        if (self.flags.text) {
+            self.text_color = if (local.stacks.get(.text_color).head) |node| node.value else color("text");
+
+            if (local.stacks.get(.font_size).head) |node| self.font_size = node.value;
+            if (local.stacks.get(.font_family).head) |node| self.font_family = node.value;
+            if (local.stacks.get(.text_align).head) |node| self.text_align = node.value;
+            if (local.stacks.get(.text_padding).head) |node| self.text_padding = node.value;
         }
 
         if (self.flags.border) {
-            self.border = view.stacks.get(.border_color).head.?.value;
-            self.thickness = view.stacks.get(.thickness).head.?.value;
+            self.border = if (local.stacks.get(.border_color).head) |node| node.value else color("border");
+            self.thickness = local.stacks.get(.thickness).head.?.value;
         }
 
-        self.last_frame = view.frame;
+        self.last_frame = local.frame;
     }
 
     pub fn reset(self: *Box) void {
-        self.children = .empty;
+        self.childrens = .empty;
         self.child_count = 0;
         self.next = null;
         self.prev = null;
@@ -1231,7 +1232,7 @@ pub const Box = struct {
     }
 
     pub fn nextPre(self: *Box) ?*Box {
-        if (self.children.first) |child| return child;
+        if (self.childrens.first) |child| return child;
 
         var ancestor = self;
         while (true) {
@@ -1242,7 +1243,7 @@ pub const Box = struct {
 
     pub fn firstPost(self: *Box) *Box {
         var bx = self;
-        while (bx.children.first) |child| bx = child;
+        while (bx.childrens.first) |child| bx = child;
         return bx;
     }
 
