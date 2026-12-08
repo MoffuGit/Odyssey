@@ -84,6 +84,7 @@ pub fn display() !void {
     if (app.quit) async.stop();
 
     win.poll();
+
     while (win.popEvent()) |evt| {
         const window_state: *WindowState = @ptrCast(@alignCast(evt.win.userdata()));
         view.select(&window_state.view);
@@ -96,6 +97,9 @@ pub fn display() !void {
             },
             .mouse_button => |data| {
                 try view.pushEvt(.{ .mouse_button = data });
+            },
+            .mouse_scroll => |data| {
+                try view.pushEvt(.{ .mouse_scroll = .{ data.x, data.y } });
             },
             else => {},
         }

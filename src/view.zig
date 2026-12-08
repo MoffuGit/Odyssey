@@ -293,7 +293,9 @@ pub fn end() void {
                     bounds = @max(bounds, child.size[axis]);
                 }
 
-                child.rect[0][axis] = current.rect[0][axis] + child.position[axis];
+                const offset = @intFromBool(!child.flags.ignore_offset) * @floor(current.offset[axis]);
+
+                child.rect[0][axis] = current.rect[0][axis] + child.position[axis] + offset;
                 child.rect[1][axis] = child.rect[0][axis] + child.size[axis];
 
                 inline for (0..2) |p| {
@@ -431,6 +433,8 @@ pub fn setDisplayString(bx: *Box, str: []const u8) void {
 }
 
 pub fn signal(bx: *Box) Signal {
+    assert(bx.key != null);
+
     const flags = bx.flags;
 
     var sign: Signal = .none;
@@ -443,6 +447,7 @@ pub fn signal(bx: *Box) Signal {
     var iter = local.events.iterator();
     while (iter.next()) |node| {
         var consumed = false;
+        var scrolled = false;
 
         switch (node.event) {
             .mouse_button => |data| {
@@ -466,7 +471,28 @@ pub fn signal(bx: *Box) Signal {
                     if (in_bounds) sign.clicked = true else local.hot = null;
                 }
             },
+            .mouse_scroll => |data| {
+                if (in_bounds) {
+                    inline for (0..2) |axis| {
+                        if (flags.scroll & 1 << axis != 0) {
+                            bx.offset[axis] += data[axis];
+
+                            consumed = true;
+                            scrolled = true;
+                        }
+                    }
+                }
+            },
             else => unreachable,
+        }
+
+        if (scrolled) {
+            inline for (0..2) |axis| {
+                if (flags.clamp & 1 << axis != 0) {
+                    const max = @max(0, bx.bounds[axis] - bx.size[axis]);
+                    bx.offset[axis] = clamp(bx.offset[axis], 0, max);
+                }
+            }
         }
 
         if (consumed) local.events.remove(node);
@@ -919,7 +945,7 @@ const Event = union(enum) {
     key_char: u32,
     mouse_motion: win.MouseMotion,
     mouse_button: win.MouseButton,
-    mouse_scroll: win.MouseScroll,
+    mouse_scroll: [2]f32,
     data_drop,
     data_drag,
 };
@@ -1058,11 +1084,14 @@ pub const Signal = packed struct {
 
 pub const Flags = packed struct {
     overflow: u2 = 0,
+    scroll: u2 = 0,
+    clamp: u2 = 0,
     mouse: bool = false,
     background: bool = false,
     border: bool = false,
     text: bool = false,
     animate: bool = false,
+    ignore_offset: bool = false,
     effects: Effects = .{},
 };
 
@@ -1106,6 +1135,7 @@ pub const Box = struct {
     position: [2]f32,
     rect: [2][2]f32,
     bounds: [2]f32,
+    offset: [2]f32,
 
     pub const Options = struct {
         flags: Flags = .{},
@@ -1125,6 +1155,7 @@ pub const Box = struct {
     };
 
     pub const none: Box = .{
+        .offset = @splat(0.0),
         .label_key = 0,
         .shift = @splat(0.0),
         .text_dim = .{},
