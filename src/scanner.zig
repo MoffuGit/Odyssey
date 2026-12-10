@@ -20,10 +20,10 @@ const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
 const global = @import("global.zig");
-const scheduler = @import("scheduler.zig");
+const Walker = @import("scanner/darwin.zig");
 const gitignore = @import("scanner/gitignore.zig");
 const GitIgnore = gitignore.GitIgnore;
-const Walker = @import("scanner/darwin.zig");
+const scheduler = @import("scheduler.zig");
 
 const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
 

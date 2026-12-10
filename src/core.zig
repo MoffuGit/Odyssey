@@ -7,7 +7,6 @@ const assert = std.debug.assert;
 
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
-const scanner = @import("scanner.zig");
 const thread = @import("core/thread.zig");
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
@@ -18,6 +17,7 @@ const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
+const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
 

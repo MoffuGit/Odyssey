@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const Duration = Io.Duration;
 const Timestamp = Io.Timestamp;
+
 const log = @import("log.zig");
 
 pub const mode: enum { smoke, benchmark } =

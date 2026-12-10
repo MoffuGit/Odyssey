@@ -3,9 +3,10 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const math = std.math;
 const testing = std.testing;
-const log = std.log.scoped(.serde);
 
 const global = @import("global.zig");
+
+const log = std.log.scoped(.serde);
 
 pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
     switch (@typeInfo(T)) {

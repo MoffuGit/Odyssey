@@ -19,9 +19,9 @@ const datastruct = @import("datastruct.zig");
 const heap = datastruct.heap;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Mpsc = datastruct.Mpsc;
+const global = @import("global.zig");
 const scheduler = @import("scheduler.zig");
 const Task = scheduler.Task;
-const global = @import("global.zig");
 
 const log = std.log.scoped(.async);
 

@@ -1,11 +1,11 @@
 const std = @import("std");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
-const patch = @import("patch.zig");
-const PatchList = patch.PatchList;
 
 const math = @import("math.zig");
 const rng = math.rng;
+const patch = @import("patch.zig");
+const PatchList = patch.PatchList;
 
 pub const Buffer = @This();
 
