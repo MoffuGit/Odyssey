@@ -10,7 +10,7 @@ pub var cpu_count: usize = 2;
 pub var gpa: Allocator = if (builtin.is_test) testing.allocator else undefined;
 pub var io: Io = if (builtin.is_test) testing.io else undefined;
 
-pub var temp_storage: TempStorage = if (builtin.is_test) .@"test" else undefined;
+pub var temp_storage: TemporalStorage = if (builtin.is_test) .@"test" else undefined;
 
 pub fn init(__gpa: Allocator, __io: Io) !void {
     gpa = __gpa;
@@ -30,11 +30,11 @@ pub fn deinit() void {
 }
 
 pub fn tarena() Allocator {
-    if (TempArena.local) |temp| return temp.arena.allocator();
+    if (TemporalArena.local) |temp| return temp.arena.allocator();
 
     const arena = temp_storage.arena.allocator();
 
-    const temp = arena.create(TempArena) catch @panic("OOM");
+    const temp = arena.create(TemporalArena) catch @panic("OOM");
 
     temp.* = .{ .arena = .init(temp_storage.arena.child_allocator) };
 
@@ -50,28 +50,28 @@ pub fn tarena() Allocator {
         ) orelse break;
     }
 
-    TempArena.local = temp;
+    TemporalArena.local = temp;
     return temp.arena.allocator();
 }
 
 pub fn treset() void {
-    const temp = TempArena.local orelse unreachable;
+    const temp = TemporalArena.local orelse unreachable;
     _ = temp.arena.reset(.retain_capacity);
 }
 
-const TempStorage = struct {
-    pub const @"test": TempStorage = .{
+const TemporalStorage = struct {
+    pub const @"test": TemporalStorage = .{
         .arena = .init(std.heap.page_allocator),
     };
 
     arena: ArenaAllocator,
-    arenas: atomic.Value(?*TempArena) = .init(null),
+    arenas: atomic.Value(?*TemporalArena) = .init(null),
 };
 
-const TempArena = struct {
-    next: ?*TempArena = null,
+const TemporalArena = struct {
+    next: ?*TemporalArena = null,
 
     arena: ArenaAllocator,
 
-    threadlocal var local: ?*TempArena = null;
+    threadlocal var local: ?*TemporalArena = null;
 };
