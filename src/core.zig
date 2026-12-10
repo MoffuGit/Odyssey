@@ -70,8 +70,6 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    // Nothing pops events after this point, so unblock the core thread if it
-    // is waiting for space; otherwise it never reads the stop message.
     core.events.close(global.io);
     thread.deinit();
 
@@ -100,8 +98,6 @@ pub fn flush() !void {
         else => return err,
     };
 
-    // Each push writes one Event with no length prefix, so the popped bytes
-    // hold every pending event back to back.
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {
         var evt: Event = undefined;
