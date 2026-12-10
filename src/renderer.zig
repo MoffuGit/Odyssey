@@ -24,11 +24,7 @@ const Metal = @import("render/metal.zig");
 const win = @import("window.zig");
 const Window = win.Window;
 
-pub const Renderer = renderer: {
-    if (!builtin.is_test) break :renderer Metal;
-
-    break :renderer struct {};
-};
+pub const Renderer = Metal;
 
 const buffer_count = Renderer.buffer_count;
 const rect_capacity = page_size_min / std.math.gcd(page_size_min, @sizeOf(Rect));
