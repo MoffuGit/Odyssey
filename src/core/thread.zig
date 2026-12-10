@@ -115,8 +115,6 @@ fn flush() !void {
         else => return err,
     };
 
-    // Each push writes one Message with no length prefix, so the popped bytes
-    // hold every pending message back to back.
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {
         var msg: Message = undefined;
