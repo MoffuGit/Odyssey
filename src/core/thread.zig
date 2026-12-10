@@ -26,11 +26,16 @@ const Thread = struct {
     wakeup: async.Waker,
     wakeup_c: async.Completion,
 
+    stop: async.Waker,
+    stop_c: async.Completion,
+
     messages: queue.Spsc(u8),
 };
 
 pub fn init() !void {
     thread = .{
+        .stop = .noop,
+        .stop_c = .noop,
         .arena = .init(global.gpa),
         .messages = undefined,
         .wakeup = .noop,
@@ -58,14 +63,10 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    pushMsg(.stop) catch unreachable;
-
-    thread.wakeup.wake() catch {};
-
+    thread.stop.wake() catch {};
     thread.future.await(global.io);
-
     thread.wakeup.deinit();
-
+    thread.stop.deinit();
     thread.arena.deinit();
 }
 
@@ -87,12 +88,23 @@ fn __run(
     defer scanner.deinit();
 
     thread.wakeup = try async.await(&thread.wakeup_c, wakeupCallback);
+    thread.stop = try async.await(&thread.stop_c, stopCallback);
 
     started.set(global.io);
 
     async.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
     };
+}
+
+fn stopCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+    res catch unreachable;
+
+    scanner.stop();
+    async.stop();
+    thread.messages.close(global.io);
+
+    return false;
 }
 
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
@@ -123,11 +135,6 @@ fn flush() !void {
                 log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
             },
             .close_worktree => |key| scanner.close(key),
-            .stop => {
-                scanner.stop();
-                async.stop();
-                thread.messages.close(global.io);
-            },
         }
     }
 }
@@ -152,5 +159,4 @@ pub const Message = union(enum) {
         abs_path: []const u8,
     },
     close_worktree: Key,
-    stop,
 };
