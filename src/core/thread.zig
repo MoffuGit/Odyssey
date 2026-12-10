@@ -13,7 +13,7 @@ const Slotmap = slotmap.SlotMap;
 const Key = slotmap.Key;
 const global = @import("../global.zig");
 const serde = @import("../serde.zig");
-const scanner = @import("scanner.zig");
+const scanner = @import("../scanner.zig");
 
 const log = std.log.scoped(.core_thread);
 

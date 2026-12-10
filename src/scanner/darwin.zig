@@ -3,7 +3,7 @@ const File = std.Io.File;
 const assert = std.debug.assert;
 const builtin = @import("builtin");
 const max_path_len = @import("../constants.zig").max_path_len;
-const scanner = @import("scanner.zig");
+const scanner = @import("../scanner.zig");
 
 const posix = std.posix;
 

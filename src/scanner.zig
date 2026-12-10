@@ -8,22 +8,22 @@ const heap = std.heap;
 const Timestamp = Io.Timestamp;
 const builtin = @import("builtin");
 
-const async = @import("../async.zig");
-const ChunkAllocator = @import("../chunk_allocator.zig");
-const constants = @import("../constants.zig");
+const async = @import("async.zig");
+const ChunkAllocator = @import("chunk_allocator.zig");
+const constants = @import("constants.zig");
 const max_path_len = constants.max_path_len;
 const simd_chunk_bytes = constants.simd_chunk_bytes;
-const core = @import("../core.zig");
-const datastruct = @import("../datastruct.zig");
+const core = @import("core.zig");
+const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
 const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
-const global = @import("../global.zig");
-const scheduler = @import("../scheduler.zig");
-const gitignore = @import("gitignore.zig");
+const global = @import("global.zig");
+const scheduler = @import("scheduler.zig");
+const gitignore = @import("scanner/gitignore.zig");
 const GitIgnore = gitignore.GitIgnore;
-const Walker = @import("darwin.zig");
+const Walker = @import("scanner/darwin.zig");
 
 const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
 
