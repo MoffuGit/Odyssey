@@ -19,6 +19,7 @@ const Display = @import("display.zig");
 const embedded = @import("embedded.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
+const prof = @import("profiler.zig");
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
@@ -81,6 +82,9 @@ pub fn displayCallback() bool {
 }
 
 pub fn display() !void {
+    prof.enter(@src(), "enter frame", .{});
+    defer prof.leave();
+
     if (app.quit) async.stop();
 
     win.poll();
@@ -260,7 +264,7 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.attr(.text_color, .{ 1.0, 1.0, 1.0, 1.0 });
             view.attr(.text_align, .right);
 
-            view.pushAttr(.parent, view.box(.{ .flags = .{ .background = true } }));
+            view.pushAttr(.parent, view.box(.{ .background = true }));
             view.spacer(.grow, 1.0);
 
             defer {

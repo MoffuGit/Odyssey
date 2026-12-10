@@ -12,6 +12,7 @@ const font = @import("font.zig");
 const global = @import("global.zig");
 const log = @import("log.zig");
 const patch = @import("patch.zig");
+const prof = @import("profiler.zig");
 const renderer = @import("renderer.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
@@ -28,6 +29,9 @@ pub fn main(init: std.process.Init) !void {
 
     try global.init(gpa, io);
     defer global.deinit();
+
+    try prof.init();
+    defer prof.deinit();
 
     try async.init();
     defer async.deinit();

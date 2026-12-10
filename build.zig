@@ -14,7 +14,8 @@ pub fn build(b: *std.Build) void {
         "Filter for test. Only applies to Zig tests.",
     ) orelse &[0][]const u8{};
 
-    const benchmark = b.option(bool, "enable-benchmark", "Benchmark flag") orelse false;
+    const enable_benchmark = b.option(bool, "enable-benchmark", "Benchmark flag") orelse false;
+    const enable_profiling = b.option(bool, "enable-profiling", "Profiling flag") orelse false;
 
     const translate_c = b.dependency("translate_c", .{});
 
@@ -71,10 +72,15 @@ pub fn build(b: *std.Build) void {
     mod.linkFramework("IOKit", .{});
     mod.linkFramework("Metal", .{});
 
+    const profiler_options = b.addOptions();
+
+    profiler_options.addOption(bool, "profile", enable_profiling);
+    mod.addOptions("profiler_options", profiler_options);
+
     const test_options = b.addOptions();
 
     test_options.addOptionPathDirectory("chromium_path", b.path(ChromiumPath));
-    test_options.addOption(bool, "benchmark", benchmark);
+    test_options.addOption(bool, "benchmark", enable_benchmark);
 
     mod.addOptions("test_options", test_options);
 
@@ -84,7 +90,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const run_tests = b.addRunArtifact(exe_tests);
-    if (benchmark) run_tests.stdio = .inherit;
+    if (enable_benchmark) run_tests.stdio = .inherit;
     b.step("test", "Run tests").dependOn(&run_tests.step);
 
     const metallib = MetallibStep.create(b, .{

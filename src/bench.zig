@@ -83,14 +83,14 @@ pub fn start(bench: *Bench, io: Io) void {
     assert(bench.timestamp == null);
     defer assert(bench.timestamp != null);
 
-    bench.timestamp = Timestamp.now(io, .awake);
+    bench.timestamp = .now(io, .awake);
 }
 
 pub fn stop(bench: *Bench, io: Io) Duration {
     assert(bench.timestamp != null);
     defer assert(bench.timestamp == null);
 
-    const instant_stop = Timestamp.now(io, .awake);
+    const instant_stop: Timestamp = .now(io, .awake);
     const elapsed = bench.timestamp.?.durationTo(instant_stop);
     bench.timestamp = null;
     return elapsed;

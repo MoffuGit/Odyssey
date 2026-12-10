@@ -526,27 +526,15 @@ pub fn signal(bx: *Box) Signal {
     return sign;
 }
 
-fn fmt(comptime format: []const u8, args: anytype) []u8 {
-    const required = std.fmt.count(format, args);
-    const buffer = farena().alloc(u8, required) catch @panic("OOM");
-
-    return mem.print(buffer, format, args) catch unreachable;
-}
-
 pub fn boxf(comptime format: []const u8, args: anytype, flags: Flags) *Box {
-    const required = std.fmt.count(format, args);
-    const buffer = farena().alloc(u8, required) catch @panic("OOM");
-    const str = mem.print(buffer, format, args) catch unreachable;
-
-    return box(.{ .str = str, .flags = flags });
-}
-
-pub fn box(opts: Box.Options) *Box {
     const f_arena = farena();
     const chunks = local.chunks.allocator();
 
+    const required = std.fmt.count(format, args);
+    const buffer = f_arena.alloc(u8, required) catch @panic("OOM");
+    const str = mem.print(buffer, format, args) catch unreachable;
+
     const cached = bkl: {
-        const str = opts.str orelse break :bkl null;
         const key = keyFromString(activeSeed(), str) orelse break :bkl null;
 
         if (local.box_cache.get(key)) |c| {
@@ -576,7 +564,7 @@ pub fn box(opts: Box.Options) *Box {
         break :bkl bx;
     };
 
-    bx.build(opts.flags);
+    bx.build(flags);
 
     inline for (@typeInfo(Stacks.Field).@"enum".field_values) |value| {
         const field: Stacks.Field = @fromBackingInt(value);
@@ -590,12 +578,16 @@ pub fn box(opts: Box.Options) *Box {
     local.box_count += 1;
 
     if (bx.flags.text) {
-        if (opts.str) |str| setDisplayString(bx, str);
+        if (str.len > 0) setDisplayString(bx, str);
     }
 
     if (bx.flags.animate) assert(bx.key != null);
 
     return bx;
+}
+
+pub fn box(flags: Flags) *Box {
+    return boxf("", .{}, flags);
 }
 
 pub fn pushAttrNode(
@@ -805,31 +797,16 @@ pub fn spacer(sizing: Sizing, factor: f32) void {
 }
 
 pub fn button(str: []const u8) Signal {
-    attr(.label, "button");
-
-    const bx = box(.{
-        .str = str,
-        .flags = .{
-            .mouse = true,
-            .text = true,
-            .animate = true,
-            .background = true,
-            .border = true,
-            .effects = .{
-                .hot = true,
-            },
-        },
-    });
-
-    return signal(bx);
+    return buttonf("{s}", .{str});
 }
 
 pub fn buttonf(comptime format: []const u8, args: anytype) Signal {
     attr(.label, "button");
 
-    const bx = box(.{
-        .str = fmt(format, args),
-        .flags = .{
+    const bx = boxf(
+        format,
+        args,
+        .{
             .mouse = true,
             .text = true,
             .animate = true,
@@ -839,7 +816,7 @@ pub fn buttonf(comptime format: []const u8, args: anytype) Signal {
                 .hot = true,
             },
         },
-    });
+    );
 
     return signal(bx);
 }

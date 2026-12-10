@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log;
 const debug = std.debug;
 
 pub fn logFn(
@@ -25,7 +26,7 @@ pub fn logFileTerminal(
     t: std.Io.Terminal,
 ) std.Io.Writer.Error!void {
     t.setColor(.dim) catch {};
-    if (scope != .default) try t.writer.print("@{t} ", .{scope});
+    if (scope != log.default_log_scope) try t.writer.print("@{t} ", .{scope});
     t.setColor(.reset) catch {};
 
     t.setColor(switch (level) {

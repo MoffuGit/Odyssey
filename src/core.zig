@@ -5,9 +5,9 @@ const Io = std.Io;
 const testing = std.testing;
 const assert = std.debug.assert;
 
+const async = @import("async.zig");
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
-const thread = @import("core/thread.zig");
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
 const slotmap = datastruct.slotmap;
@@ -28,12 +28,21 @@ pub var core: Core = undefined;
 pub const Core = struct {
     chunks: ChunkAllocator,
     arena: heap.ArenaAllocator,
-    frame_arena: heap.ArenaAllocator,
-    commands: SinglyLinkedList(Command),
-    entities: Slotmap(Entity),
+
+    messages: queue.Spsc(u8),
     events: queue.Spsc(u8),
+    commands: SinglyLinkedList(Command),
+
+    frame_arena: heap.ArenaAllocator,
+    entities: Slotmap(Entity),
     root: *Entity,
     frame: u64,
+
+    future: Io.Future(void),
+    wakeup: async.Waker,
+    wakeup_c: async.Completion,
+    stop: async.Waker,
+    stop_c: async.Completion,
 
     worktree_cache: HashTable(Key, Worktree, Worktree.Context),
 };
@@ -49,11 +58,18 @@ pub fn init() !void {
         .root = undefined,
         .commands = .empty,
         .frame_arena = .init(global.gpa),
+        .stop = .noop,
+        .stop_c = .noop,
+        .messages = undefined,
+        .wakeup = .noop,
+        .wakeup_c = .noop,
+        .future = undefined,
     };
 
     const arena = core.arena.allocator();
     errdefer core.arena.deinit();
 
+    core.messages = try .init(1024, arena);
     core.events = try .init(1024, arena);
     core.entities = try .init(arena, 128);
     try core.worktree_cache.init(64, .{}, arena);
@@ -66,16 +82,107 @@ pub fn init() !void {
 
     core.root = core.entities.get(key) orelse unreachable;
 
-    try thread.init();
+    var started: Io.Event = .unset;
+    var result: anyerror!void = {};
+
+    var future = try global.io.concurrent(run, .{ &started, &result });
+    started.waitUncancelable(global.io);
+
+    result catch |err| {
+        future.await(global.io);
+        return err;
+    };
+
+    core.future = future;
 }
 
 pub fn deinit() void {
     core.events.close(global.io);
-    thread.deinit();
-
+    core.stop.wake() catch {};
+    core.future.await(global.io);
+    core.wakeup.deinit();
+    core.stop.deinit();
     core.frame_arena.deinit();
     core.arena.deinit();
     core.chunks.deinit();
+}
+
+fn run(started: *Io.Event, result: *anyerror!void) void {
+    __run(started) catch |err| {
+        result.* = err;
+        started.set(global.io);
+        return;
+    };
+}
+
+fn __run(
+    started: *Io.Event,
+) !void {
+    try async.init();
+    defer async.deinit();
+
+    try scanner.init();
+    defer scanner.deinit();
+
+    core.wakeup = try async.await(&core.wakeup_c, wakeupCallback);
+    core.stop = try async.await(&core.stop_c, stopCallback);
+
+    started.set(global.io);
+
+    async.run(.until_done) catch |err| {
+        log.err("Loop err={}", .{err});
+    };
+}
+
+fn stopCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+    res catch unreachable;
+
+    scanner.stop();
+    async.stop();
+    core.messages.close(global.io);
+
+    return false;
+}
+
+fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+    res catch unreachable;
+
+    processMessages() catch |err| log.err("Err={}", .{err});
+
+    return true;
+}
+
+fn processMessages() !void {
+    const t_arena = global.tarena();
+    defer global.treset();
+
+    const buffer = core.messages.pop(t_arena, global.io) catch |err| switch (err) {
+        error.Empty, error.Closed => return,
+        else => return err,
+    };
+
+    var reader: Io.Reader = .fixed(buffer);
+    while (reader.bufferedLen() > 0) {
+        var msg: Message = undefined;
+        try serde.deserialize(&reader, Message, &msg, t_arena);
+
+        switch (msg) {
+            .echo => |id| pushEvt(.{ .echo = id }),
+            .open_worktree => |data| scanner.open(data.key, data.abs_path) catch |err| {
+                log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
+            },
+            .close_worktree => |key| scanner.close(key),
+        }
+    }
+}
+
+pub fn pushMsg(msg: Message) !void {
+    var buffer: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
+
+    serde.serialize(&writer, Message, msg) catch return;
+
+    core.messages.push(buffer[0..writer.end], global.io) catch {};
 }
 
 pub fn pushEvt(evt: Event) void {
@@ -127,7 +234,7 @@ pub fn processEvents() !void {
         switch (cmd.params) {
             .open_worktree => |path| {
                 const key = insert(core.root, .worktree);
-                try thread.pushMsg(.{ .open_worktree = .{ .key = key, .abs_path = path } });
+                try pushMsg(.{ .open_worktree = .{ .key = key, .abs_path = path } });
             },
             .close_worktree => |key| {
                 const entity = core.entities.get(key) orelse continue;
@@ -136,7 +243,7 @@ pub fn processEvents() !void {
 
                 remove(entity);
 
-                try thread.pushMsg(.{ .close_worktree = key });
+                try pushMsg(.{ .close_worktree = key });
             },
         }
     }
@@ -144,7 +251,7 @@ pub fn processEvents() !void {
     core.frame += 1;
     _ = core.frame_arena.reset(.retain_capacity);
 
-    try thread.wakeup();
+    try core.wakeup.wake();
 }
 
 pub fn worktree(key: Key) ?*const Worktree {
@@ -219,6 +326,15 @@ fn childsFromKind(parent: *Entity, kind: EntityKind, arena: Allocator) !SinglyLi
 
     return childs;
 }
+
+pub const Message = union(enum) {
+    echo: u64,
+    open_worktree: struct {
+        key: Key,
+        abs_path: []const u8,
+    },
+    close_worktree: Key,
+};
 
 const EntityNode = struct {
     next: ?*EntityNode = null,
