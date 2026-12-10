@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const math = std.math;
 const testing = std.testing;
+const log = std.log.scoped(.serde);
 
 const global = @import("global.zig");
 
@@ -202,43 +203,43 @@ test "basic" {
     try testing.expectEqualStrings(test_struct.str, deserialized_struct.str);
 }
 
-pub const Message = union(enum) {
+pub const TestUnion = union(enum) {
     echo: u64,
     stop,
 };
 
 test "union with void" {
     {
-        const test_echo: Message = .{
+        const test_echo: TestUnion = .{
             .echo = 1,
         };
 
         var buffer: [1024]u8 = undefined;
         var writer: Io.Writer = .fixed(&buffer);
-        try serialize(&writer, Message, test_echo);
+        try serialize(&writer, TestUnion, test_echo);
 
         const t_arena = global.tarena();
         defer global.treset();
 
-        var deserialized: Message = undefined;
+        var deserialized: TestUnion = undefined;
         var reader: Io.Reader = .fixed(buffer[0..writer.end]);
-        try deserialize(&reader, Message, &deserialized, t_arena);
+        try deserialize(&reader, TestUnion, &deserialized, t_arena);
 
         try testing.expectEqual(deserialized, test_echo);
     }
 
-    const test_void: Message = .stop;
+    const test_void: TestUnion = .stop;
 
     var buffer: [1024]u8 = undefined;
     var writer: Io.Writer = .fixed(&buffer);
-    try serialize(&writer, Message, test_void);
+    try serialize(&writer, TestUnion, test_void);
 
     const t_arena = global.tarena();
     defer global.treset();
 
-    var deserialized: Message = undefined;
+    var deserialized: TestUnion = undefined;
     var reader: Io.Reader = .fixed(buffer[0..writer.end]);
-    try deserialize(&reader, Message, &deserialized, t_arena);
+    try deserialize(&reader, TestUnion, &deserialized, t_arena);
 
     try testing.expectEqual(deserialized, test_void);
 }
