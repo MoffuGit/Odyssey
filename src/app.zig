@@ -292,7 +292,7 @@ pub fn renderWindow(window_state: *WindowState) !void {
             view.attr(.shift_x, shift[0] + acc[0]);
             view.attr(.shift_y, shift[1] + acc[1]);
 
-            const button = view.button(view.fmt("{}@@@orange", .{clicked}));
+            const button = view.buttonf("{}@@@orange", .{clicked});
             if (button.clicked) {
                 log.debug("orange got clicked", .{});
                 clicked += 1;

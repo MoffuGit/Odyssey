@@ -526,11 +526,19 @@ pub fn signal(bx: *Box) Signal {
     return sign;
 }
 
-pub fn fmt(comptime format: []const u8, args: anytype) []u8 {
+fn fmt(comptime format: []const u8, args: anytype) []u8 {
     const required = std.fmt.count(format, args);
     const buffer = farena().alloc(u8, required) catch @panic("OOM");
 
     return mem.print(buffer, format, args) catch unreachable;
+}
+
+pub fn boxf(comptime format: []const u8, args: anytype, flags: Flags) *Box {
+    const required = std.fmt.count(format, args);
+    const buffer = farena().alloc(u8, required) catch @panic("OOM");
+    const str = mem.print(buffer, format, args) catch unreachable;
+
+    return box(.{ .str = str, .flags = flags });
 }
 
 pub fn box(opts: Box.Options) *Box {
@@ -801,6 +809,26 @@ pub fn button(str: []const u8) Signal {
 
     const bx = box(.{
         .str = str,
+        .flags = .{
+            .mouse = true,
+            .text = true,
+            .animate = true,
+            .background = true,
+            .border = true,
+            .effects = .{
+                .hot = true,
+            },
+        },
+    });
+
+    return signal(bx);
+}
+
+pub fn buttonf(comptime format: []const u8, args: anytype) Signal {
+    attr(.label, "button");
+
+    const bx = box(.{
+        .str = fmt(format, args),
         .flags = .{
             .mouse = true,
             .text = true,
