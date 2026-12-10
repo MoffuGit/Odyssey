@@ -16,6 +16,7 @@ const renderer = @import("renderer.zig");
 const scheduler = @import("scheduler.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
+const serde = @import("serde.zig");
 
 pub const std_options: std.Options = .{
     .logFn = log.logFn,
@@ -58,6 +59,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test {
+    _ = serde;
     _ = core;
     _ = font;
     _ = view;

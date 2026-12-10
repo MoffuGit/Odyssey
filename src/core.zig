@@ -19,6 +19,7 @@ const HashTable = datastruct.HashTable;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
 const scheduler = @import("scheduler.zig");
+const serde = @import("serde.zig");
 
 const log = std.log.scoped(.core);
 
@@ -30,7 +31,7 @@ pub const Core = struct {
     frame_arena: heap.ArenaAllocator,
     commands: SinglyLinkedList(Command),
     entities: Slotmap(Entity),
-    events: queue.Spsc(Event),
+    events: queue.Spsc(u8),
     root: *Entity,
     frame: u64,
 
@@ -53,7 +54,7 @@ pub fn init() !void {
     const arena = core.arena.allocator();
     errdefer core.arena.deinit();
 
-    core.events = try .init(128, arena);
+    core.events = try .init(1024, arena);
     core.entities = try .init(arena, 128);
     try core.worktree_cache.init(64, .{}, arena);
 
@@ -69,6 +70,9 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
+    // Nothing pops events after this point, so unblock the core thread if it
+    // is waiting for space; otherwise it never reads the stop message.
+    core.events.close(global.io);
     thread.deinit();
 
     core.frame_arena.deinit();
@@ -77,15 +81,32 @@ pub fn deinit() void {
 }
 
 pub fn pushEvt(evt: Event) void {
-    return core.events.push(evt);
+    var buffer: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
+
+    serde.serialize(&writer, Event, evt) catch return;
+
+    core.events.push(buffer[0..writer.end], global.io) catch {};
 }
 
 pub fn flush() !void {
     const chunks = core.chunks.allocator();
-    var buffer: [128]Event = undefined;
-    const len = core.events.pop(&buffer);
 
-    for (buffer[0..len]) |evt| {
+    const t_arena = global.tarena();
+    defer global.treset();
+
+    const buffer: []const u8 = core.events.pop(t_arena, global.io) catch |err| switch (err) {
+        error.Empty, error.Closed => &.{},
+        else => return err,
+    };
+
+    // Each push writes one Event with no length prefix, so the popped bytes
+    // hold every pending event back to back.
+    var reader: Io.Reader = .fixed(buffer);
+    while (reader.bufferedLen() > 0) {
+        var evt: Event = undefined;
+        try serde.deserialize(&reader, Event, &evt, t_arena);
+
         switch (evt) {
             .echo => |id| log.debug("echo: {}", .{id}),
             .worktree => |data| {

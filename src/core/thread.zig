@@ -13,6 +13,7 @@ const Slotmap = slotmap.SlotMap;
 const Key = slotmap.Key;
 const global = @import("../global.zig");
 const scanner = @import("scanner.zig");
+const serde = @import("../serde.zig");
 
 const log = std.log.scoped(.core_thread);
 
@@ -26,7 +27,7 @@ const Thread = struct {
     wakeup: async.Waker,
     wakeup_c: async.Completion,
 
-    messages: queue.Spsc(Message),
+    messages: queue.Spsc(u8),
 };
 
 pub fn init() !void {
@@ -42,7 +43,7 @@ pub fn init() !void {
     const arena = thread.arena.allocator();
     errdefer thread.arena.deinit();
 
-    thread.messages = try .init(128, arena);
+    thread.messages = try .init(1024, arena);
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -100,12 +101,27 @@ fn __run(
 fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
     res catch unreachable;
 
-    var buffer: [128]Message = undefined;
-    const chunks = thread.thread_safe_chunks.threadSafeAllocator();
+    flush() catch |err| log.err("Err={}", .{err});
 
-    const read = thread.messages.pop(&buffer);
+    return true;
+}
 
-    for (buffer[0..read]) |msg| {
+fn flush() !void {
+    const t_arena = global.tarena();
+    defer global.treset();
+
+    const buffer = thread.messages.pop(t_arena, global.io) catch |err| switch (err) {
+        error.Empty, error.Closed => return,
+        else => return err,
+    };
+
+    // Each push writes one Message with no length prefix, so the popped bytes
+    // hold every pending message back to back.
+    var reader: Io.Reader = .fixed(buffer);
+    while (reader.bufferedLen() > 0) {
+        var msg: Message = undefined;
+        try serde.deserialize(&reader, Message, &msg, t_arena);
+
         switch (msg) {
             .echo => |id| core.pushEvt(.{ .echo = id }),
             .open_worktree => |data| scanner.open(data.key, data.abs_path) catch |err| {
@@ -115,16 +131,10 @@ fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool
             .stop => {
                 scanner.stop();
                 async.stop();
+                thread.messages.close(global.io);
             },
         }
-
-        switch (msg) {
-            .echo, .close_worktree, .stop => {},
-            .open_worktree => |data| chunks.free(data.abs_path),
-        }
     }
-
-    return true;
 }
 
 pub fn wakeup() !void {
@@ -132,19 +142,12 @@ pub fn wakeup() !void {
 }
 
 pub fn pushMsg(msg: Message) !void {
-    const chunks = thread.thread_safe_chunks.threadSafeAllocator();
+    var buffer: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
 
-    const dupe: Message = switch (msg) {
-        .open_worktree => |data| .{
-            .open_worktree = .{
-                .abs_path = try chunks.dupe(u8, data.abs_path),
-                .key = data.key,
-            },
-        },
-        else => msg,
-    };
+    serde.serialize(&writer, Message, msg) catch return;
 
-    thread.messages.push(dupe);
+    thread.messages.push(buffer[0..writer.end], global.io) catch {};
 }
 
 pub const Message = union(enum) {
