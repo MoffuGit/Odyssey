@@ -20,7 +20,6 @@ const log = std.log.scoped(.core_thread);
 var thread: Thread = undefined;
 
 const Thread = struct {
-    thread_safe_chunks: ChunkAllocator,
     arena: heap.ArenaAllocator,
     future: Io.Future(void),
 
@@ -32,7 +31,6 @@ const Thread = struct {
 
 pub fn init() !void {
     thread = .{
-        .thread_safe_chunks = .initThreadSafe(global.gpa, global.io),
         .arena = .init(global.gpa),
         .messages = undefined,
         .wakeup = .noop,
@@ -69,7 +67,6 @@ pub fn deinit() void {
     thread.wakeup.deinit();
 
     thread.arena.deinit();
-    thread.thread_safe_chunks.deinit();
 }
 
 fn run(started: *Io.Event, result: *anyerror!void) void {
