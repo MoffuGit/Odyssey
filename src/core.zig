@@ -87,7 +87,7 @@ pub fn pushEvt(evt: Event) void {
     core.events.push(buffer[0..writer.end], global.io) catch {};
 }
 
-pub fn flush() !void {
+pub fn processEvents() !void {
     const chunks = core.chunks.allocator();
 
     const t_arena = global.tarena();
@@ -300,12 +300,12 @@ test "benchmark: Worktree initial scan" {
         bench.start(io);
 
         try pushCmd(.{ .open_worktree = chromium_path });
-        try flush();
+        try processEvents();
 
         const key = childFromKind(core.root, .worktree).?.key;
 
         while (true) {
-            try flush();
+            try processEvents();
             if (worktree(key)) |w| if (w.status == .idle) break;
 
             try io.sleep(.fromMilliseconds(16), .awake);
@@ -314,7 +314,7 @@ test "benchmark: Worktree initial scan" {
         durations[idx] = bench.stop(io);
 
         try pushCmd(.{ .close_worktree = key });
-        try flush();
+        try processEvents();
     }
 
     const mean = Bench.mean(&durations);

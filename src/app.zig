@@ -172,7 +172,7 @@ pub fn render() !void {
     const chunks = app.chunks.allocator();
     const arena = app.frame_arena.allocator();
 
-    try core.flush();
+    try core.processEvents();
 
     const cfg_workspace = cfg.find("workspace") orelse unreachable;
     const cfg_windows = try cfg.list(cfg_workspace, "window", arena);
