@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+
 const log = std.log.scoped(.slot_map);
 
 pub const Generation = enum(u32) {
