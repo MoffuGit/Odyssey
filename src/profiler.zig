@@ -38,7 +38,8 @@ const Profiler = struct {
     stop: async.Waker,
     stop_c: async.Completion,
 
-    context: atomic.Value(?*Context) = .init(null),
+    next_id: atomic.Value(u64),
+    threads: atomic.Value(?*Thread),
 };
 
 pub fn init() !void {
@@ -53,6 +54,8 @@ pub fn init() !void {
         .timer_c = .noop,
         .future = undefined,
         .file = undefined,
+        .next_id = .init(0),
+        .threads = .init(null),
     };
 
     errdefer profiler.arena.deinit();
@@ -129,49 +132,58 @@ fn __tick() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    var curr = profiler.context.load(.monotonic);
+    var curr = profiler.threads.load(.monotonic);
 
-    while (curr) |ctx| : (curr = ctx.next) {
-        const buffer = ctx.queue.pop(t_arena, global.io) catch continue;
+    while (curr) |t| : (curr = t.next) {
+        const buffer = t.queue.pop(t_arena, global.io) catch continue;
 
         try profiler.writer.interface.writeAll(buffer);
     }
 }
 
-fn pushZone(zone: Zone) void {
+fn pushZone(event: Event, scope: []const u8) void {
+    const t = thread();
+
     var buffer: [1024]u8 = undefined;
     var writer: Io.Writer = .fixed(&buffer);
 
-    serde.serialize(&writer, Zone, zone) catch return;
+    serde.serialize(&writer, Zone, .{
+        .thread_id = t.id,
+        .timestamp = .now(global.io, .awake),
+        .event = event,
+        .scope = scope,
+    }) catch return;
 
-    context().queue.push(buffer[0..writer.end], global.io) catch {};
+    t.queue.push(buffer[0..writer.end], global.io) catch {};
 }
 
-fn context() *Context {
-    if (Context.local) |ctx| return ctx;
+fn thread() *Thread {
+    if (Thread.local) |t| return t;
 
     const arena = profiler.arena.allocator();
 
-    const ctx = arena.create(Context) catch @panic("OOM");
-    ctx.* = .{
+    const t = arena.create(Thread) catch @panic("OOM");
+    const id = profiler.next_id.fetchAdd(1, .monotonic);
+    t.* = .{
+        .id = id,
         .queue = queue.Spsc(u8).init(1024, arena) catch @panic("OOM"),
     };
 
-    var head = profiler.context.load(.monotonic);
+    var head = profiler.threads.load(.monotonic);
 
     while (true) {
-        ctx.next = head;
-        head = profiler.context.cmpxchgWeak(
+        t.next = head;
+        head = profiler.threads.cmpxchgWeak(
             head,
-            ctx,
+            t,
             .release,
             .monotonic,
         ) orelse break;
     }
 
-    Context.local = ctx;
+    Thread.local = t;
 
-    return ctx;
+    return t;
 }
 
 pub fn scoped(comptime scope: @EnumLiteral()) type {
@@ -190,27 +202,21 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
             const buffer = t_arena.alloc(u8, required) catch @panic("OOM");
             const str = mem.print(buffer, format, args) catch unreachable;
 
-            pushZone(.{
-                .timestamp = .now(global.io, .awake),
-                .metadata = .{
-                    .start = .{
-                        .str = str,
-                        .module = source.module[0..source.module.len],
-                        .file = source.file[0..source.file.len],
-                        .fn_name = source.fn_name[0..source.fn_name.len],
-                        .scope = @tagName(scope),
-                    },
-                },
-            });
+            pushZone(
+                .{ .start = .{
+                    .module = source.module[0..source.module.len],
+                    .file = source.file[0..source.file.len],
+                    .fn_name = source.fn_name[0..source.fn_name.len],
+                    .str = str,
+                } },
+                @tagName(scope),
+            );
         }
 
         pub fn leave() void {
             if (!enabled) return;
 
-            pushZone(.{
-                .timestamp = .now(global.io, .awake),
-                .metadata = .{ .end = @tagName(scope) },
-            });
+            pushZone(.end, @tagName(scope));
         }
     };
 }
@@ -232,25 +238,27 @@ pub const leave = default.leave;
 // }
 
 const Zone = struct {
+    thread_id: u64,
     timestamp: Timestamp,
-    metadata: Metadata,
+    event: Event,
+    scope: []const u8,
 };
 
-pub const Metadata = union(enum) {
-    end: []const u8,
+pub const Event = union(enum) {
     start: struct {
-        str: []const u8,
         module: []const u8,
         file: []const u8,
         fn_name: []const u8,
-        scope: []const u8,
+        str: []const u8,
     },
+    end,
 };
 
-const Context = struct {
-    next: ?*Context = null,
+const Thread = struct {
+    id: u64,
+    next: ?*Thread = null,
     thread_name: ?[]const u8 = null,
     queue: queue.Spsc(u8),
 
-    threadlocal var local: ?*Context = null;
+    threadlocal var local: ?*Thread = null;
 };
