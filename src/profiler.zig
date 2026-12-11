@@ -10,21 +10,28 @@ const Io = std.Io;
 const Timestamp = Io.Timestamp;
 const heap = std.heap;
 const atomic = std.atomic;
-const datastruct = @import("datastruct.zig");
-const queue = datastruct.queue;
+const mem = std.mem;
+const meta = std.meta;
+const SourceLocation = std.lang.SourceLocation;
 
 pub const enabled: bool = @import("profiler_options").profile;
 
 const async = @import("async.zig");
+const datastruct = @import("datastruct.zig");
+const queue = datastruct.queue;
 const global = @import("global.zig");
+const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);
 
 pub var profiler: Profiler = undefined;
 
-const Profiler = if (enabled) struct {
+const Profiler = struct {
     arena: heap.ArenaAllocator,
     future: Io.Future(void),
+    file: Io.File,
+    writer: Io.File.Writer,
+    buffer: [1024]u8,
 
     timer_c: async.Completion,
 
@@ -32,20 +39,28 @@ const Profiler = if (enabled) struct {
     stop_c: async.Completion,
 
     context: atomic.Value(?*Context) = .init(null),
-} else struct {};
+};
 
 pub fn init() !void {
     if (!enabled) return;
 
     profiler = .{
+        .writer = undefined,
+        .buffer = undefined,
         .arena = .init(global.gpa),
         .stop = .noop,
         .stop_c = .noop,
         .timer_c = .noop,
         .future = undefined,
+        .file = undefined,
     };
 
     errdefer profiler.arena.deinit();
+
+    profiler.file = try Io.Dir.createFile(.cwd(), global.io, "test/profile", .{});
+    errdefer profiler.file.close(global.io);
+
+    profiler.writer = profiler.file.writer(global.io, &profiler.buffer);
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -66,6 +81,7 @@ pub fn deinit() void {
 
     profiler.stop.wake() catch {};
     profiler.future.await(global.io);
+    profiler.file.close(global.io);
     profiler.stop.deinit();
     profiler.arena.deinit();
 }
@@ -104,41 +120,97 @@ fn stopCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
 }
 
 fn tickCallback(_: *async.Completion, _: *async.Loop, _: anyerror!void) bool {
+    __tick() catch |err| log.err("Err={}", .{err});
+
     return true;
 }
 
-pub fn __enter(
-    source: std.lang.SourceLocation,
-    comptime scope: @EnumLiteral(),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    const timestamp: Timestamp = .now(global.io, .awake);
-    log.debug("{t} {}", .{ scope, timestamp });
-    // _ = timestamp;
-    // _ = scope;
-    _ = source;
-    _ = format;
-    _ = args;
+fn __tick() !void {
+    const t_arena = global.tarena();
+    defer global.treset();
+
+    var curr = profiler.context.load(.monotonic);
+
+    while (curr) |ctx| : (curr = ctx.next) {
+        const buffer = ctx.queue.pop(t_arena, global.io) catch continue;
+
+        try profiler.writer.interface.writeAll(buffer);
+    }
 }
 
-pub fn __leave(comptime scope: @EnumLiteral()) void {
-    const timestamp: Timestamp = .now(global.io, .awake);
-    log.debug("{t} {}", .{ scope, timestamp });
+fn pushZone(zone: Zone) void {
+    var buffer: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
+
+    serde.serialize(&writer, Zone, zone) catch return;
+
+    context().queue.push(buffer[0..writer.end], global.io) catch {};
+}
+
+fn context() *Context {
+    if (Context.local) |ctx| return ctx;
+
+    const arena = profiler.arena.allocator();
+
+    const ctx = arena.create(Context) catch @panic("OOM");
+    ctx.* = .{
+        .queue = queue.Spsc(u8).init(1024, arena) catch @panic("OOM"),
+    };
+
+    var head = profiler.context.load(.monotonic);
+
+    while (true) {
+        ctx.next = head;
+        head = profiler.context.cmpxchgWeak(
+            head,
+            ctx,
+            .release,
+            .monotonic,
+        ) orelse break;
+    }
+
+    Context.local = ctx;
+
+    return ctx;
 }
 
 pub fn scoped(comptime scope: @EnumLiteral()) type {
     return struct {
         pub fn enter(
-            source: std.lang.SourceLocation,
+            source: SourceLocation,
             comptime format: []const u8,
             args: anytype,
         ) void {
-            __enter(source, scope, format, args);
+            if (!enabled) return;
+
+            const t_arena = global.tarena();
+            defer global.treset();
+
+            const required = std.fmt.count(format, args);
+            const buffer = t_arena.alloc(u8, required) catch @panic("OOM");
+            const str = mem.print(buffer, format, args) catch unreachable;
+
+            pushZone(.{
+                .timestamp = .now(global.io, .awake),
+                .metadata = .{
+                    .start = .{
+                        .str = str,
+                        .module = source.module[0..source.module.len],
+                        .file = source.file[0..source.file.len],
+                        .fn_name = source.fn_name[0..source.fn_name.len],
+                        .scope = @tagName(scope),
+                    },
+                },
+            });
         }
 
         pub fn leave() void {
-            __leave(scope);
+            if (!enabled) return;
+
+            pushZone(.{
+                .timestamp = .now(global.io, .awake),
+                .metadata = .{ .end = @tagName(scope) },
+            });
         }
     };
 }
@@ -158,54 +230,22 @@ pub const leave = default.leave;
 //     _ = format;
 //     _ = args;
 // }
-// const Zone = struct {
-//     timestamp: i16,
-//     leaving: bool,
-//     args: []const u8,
-//     line: u64,
-//     column: u64,
-//     file_name: []const u8,
-//     scope: @EnumLiteral(),
-// };
-//
-// pub const Metadata = union(enum) {
-//     end: i16,
-//     start: struct {
-//         timestamp: i16,
-//         args: []const u8,
-//         line: u64,
-//         column: u64,
-//         file_name: []const u8,
-//         scope: @EnumLiteral(),
-//     },
-// };
-pub fn context() *Context {
-    if (Context.local) |ctx| return ctx.arena.allocator();
 
-    const arena = profiler.arena.allocator();
+const Zone = struct {
+    timestamp: Timestamp,
+    metadata: Metadata,
+};
 
-    const ctx = arena.create(Context) catch @panic("OOM");
-
-    ctx.* = .{
-        .queue = .init(1024, arena) catch @panic("OOM"),
-    };
-
-    var head = profiler.arenas.load(.monotonic);
-
-    while (true) {
-        ctx.next = head;
-        head = profiler.arenas.cmpxchgWeak(
-            head,
-            ctx,
-            .release,
-            .monotonic,
-        ) orelse break;
-    }
-
-    Context.local = ctx;
-
-    return ctx;
-}
+pub const Metadata = union(enum) {
+    end: []const u8,
+    start: struct {
+        str: []const u8,
+        module: []const u8,
+        file: []const u8,
+        fn_name: []const u8,
+        scope: []const u8,
+    },
+};
 
 const Context = struct {
     next: ?*Context = null,
