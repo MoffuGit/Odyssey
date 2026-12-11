@@ -27,7 +27,7 @@ pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
             }
         },
         .pointer => |ptr| {
-            if (ptr.sentinel() != null) @compileError("Sentinels are not supported ");
+            if (ptr.sentinel() != null) @compileError("Sentinels are not supported");
 
             switch (ptr.size) {
                 .one => try serialize(writer, ptr.child, value.*),
@@ -45,7 +45,7 @@ pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
             }
         },
         .array => |array| {
-            if (array.sentinel() != null) @compileError("Sentinels are not supported ");
+            if (array.sentinel() != null) @compileError("Sentinels are not supported");
 
             if (array.child == u8) {
                 try writer.writeAll(&value);
@@ -100,7 +100,7 @@ pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: 
                 @truncate(try reader.takeInt(math.ByteAlignedInt(T), .little));
         },
         .pointer => |ptr| {
-            if (ptr.sentinel() != null) @compileError("Sentinels are not supported ");
+            if (ptr.sentinel() != null) @compileError("Sentinels are not supported");
 
             switch (ptr.size) {
                 .one => {
@@ -131,7 +131,7 @@ pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: 
             }
         },
         .array => |array| {
-            if (array.sentinel() != null) @compileError("Sentinels are not supported ");
+            if (array.sentinel() != null) @compileError("Sentinels are not supported");
 
             if (array.child == u8) {
                 try reader.readSliceAll(target);
@@ -157,7 +157,7 @@ pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: 
             };
         },
         .@"union" => |@"union"| {
-            const Tag = @"union".tag_type orelse @compileError("Untagged unions are not supported!");
+            const Tag = @"union".tag_type orelse @compileError("Untagged unions are not supported");
 
             var active_tag: Tag = undefined;
 

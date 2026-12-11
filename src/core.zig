@@ -156,10 +156,7 @@ fn processMessages() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    const buffer = core.messages.pop(t_arena, global.io) catch |err| switch (err) {
-        error.Empty, error.Closed => return,
-        else => return err,
-    };
+    const buffer = core.messages.pop(t_arena, global.io) catch return;
 
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {
@@ -200,10 +197,7 @@ pub fn processEvents() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    const buffer: []const u8 = core.events.pop(t_arena, global.io) catch |err| switch (err) {
-        error.Empty, error.Closed => &.{},
-        else => return err,
-    };
+    const buffer: []const u8 = core.events.pop(t_arena, global.io) catch &.{};
 
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {
