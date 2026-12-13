@@ -21,6 +21,7 @@ const scheduler = @import("../scheduler.zig");
 const Task = scheduler.Task;
 const net = @import("net.zig");
 const posix = @import("posix.zig");
+const system = posix.system;
 
 const log = std.log.scoped(.kqueue);
 
@@ -871,27 +872,27 @@ const Wakeup = struct {
 };
 
 pub const Waker = struct {
-    pub const noop: Waker = .{ .port = posix.mach.PORT.NULL };
+    pub const noop: Waker = .{ .port = system.MACH.PORT.NULL };
 
-    port: posix.mach.mach_port_name_t,
+    port: system.mach_port_name_t,
 
     pub fn init() !Waker {
-        const mach_self = posix.mach.mach_task_self();
-        var mach_port: posix.mach.mach_port_name_t = undefined;
-        if (posix.mach.mach_port_allocate(
+        const mach_self = system.mach_task_self();
+        var mach_port: system.mach_port_name_t = undefined;
+        if (system.mach_port_allocate(
             mach_self,
-            posix.mach.PORT.RIGHT.RECEIVE,
+            system.MACH.PORT.RIGHT.RECEIVE,
             &mach_port,
         ) != 0) {
             return error.MachPortAllocFailed;
         }
         errdefer _ = posix.mach.mach_port_destroy(mach_self, mach_port);
 
-        if (posix.mach.mach_port_insert_right(
+        if (system.mach_port_insert_right(
             mach_self,
             mach_port,
             mach_port,
-            posix.mach.MSG.TYPE.MAKE_SEND,
+            system.MACH.MSG.TYPE.MAKE_SEND,
         ) != 0) {
             return error.MachPortAllocFailed;
         }
@@ -914,25 +915,25 @@ pub const Waker = struct {
     }
 
     pub fn wake(self: *const Waker) !void {
-        if (self.port == posix.mach.PORT.NULL) return;
+        if (self.port == system.MACH.PORT.NULL) return;
 
         var msg: posix.system.mach_msg_header_t = .{
-            .msgh_bits = @backingInt(posix.mach.MSG.TYPE.COPY_SEND),
+            .msgh_bits = @backingInt(system.MACH.MSG.TYPE.COPY_SEND),
             .msgh_size = @sizeOf(posix.system.mach_msg_header_t),
             .msgh_remote_port = self.port,
-            .msgh_local_port = posix.mach.PORT.NULL,
+            .msgh_local_port = system.MACH.PORT.NULL,
             .msgh_voucher_port = undefined,
             .msgh_id = undefined,
         };
 
-        switch (posix.mach.mach_msg(
+        switch (system.mach_msg(
             &msg,
             .{ .SEND = .{ .TIMEOUT = true, .MSG = true } },
             msg.msgh_size,
             0,
-            posix.mach.PORT.NULL,
+            system.MACH.PORT.NULL,
             @fromBackingInt(@intCast(0)),
-            posix.mach.PORT.NULL,
+            system.MACH.PORT.NULL,
         )) {
             .SUCCESS => {},
             .SEND_NO_BUFFER => {},
@@ -948,7 +949,7 @@ pub const Waker = struct {
     }
 
     pub fn deinit(self: *const Waker) void {
-        if (self.port == posix.mach.PORT.NULL) return;
+        if (self.port == system.MACH.PORT.NULL) return;
 
         _ = posix.mach.mach_port_destroy(
             posix.system.mach_task_self(),
