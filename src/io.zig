@@ -3,9 +3,10 @@ const assert = std.debug.assert;
 const testing = std.testing;
 const meta = std.meta;
 
-pub const Loop = @import("io/kqueue.zig");
-pub const Completion = Loop.Completion;
-pub const Waker = Loop.Waker;
+pub const io = @import("io/kqueue.zig");
+pub const Loop = io.Loop;
+pub const Completion = io.Completion;
+pub const Waker = io.Waker;
 
 const log = std.log.scoped(.io);
 
@@ -35,8 +36,8 @@ pub fn await(
 
     const TypeErased =
         struct {
-            fn complete(c: *Completion, res: Loop.Canceled!void) bool {
-                Loop.mach.drain(c.operation.machport.port);
+            fn complete(c: *Completion, res: io.Canceled!void) bool {
+                io.mach.drain(c.operation.machport.port);
 
                 return @call(.always_inline, function, .{ c, res });
             }

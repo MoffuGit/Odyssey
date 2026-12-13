@@ -26,218 +26,310 @@ const Task = scheduler.Task;
 
 const log = std.log.scoped(.kqueue);
 
-const Loop = @This();
+pub const Loop = struct {
+    kq: posix.fd_t,
+    wakeup: Wakeup,
+    time: Time,
+    tasks: Mpsc(Completion),
+    canceling: SinglyLinkedList(Completion),
+    submissions: SinglyLinkedList(Completion),
+    completions: SinglyLinkedList(Completion),
+    cancellations: SinglyLinkedList(Completion),
+    preparing: SinglyLinkedList(Completion),
+    timers: heap.Intrusive(Timer, void, Timer.less),
+    inflight: usize,
+    stopped: bool,
 
-kq: posix.fd_t,
-wakeup: Wakeup,
-time: Time,
-tasks: Mpsc(Completion),
-canceling: SinglyLinkedList(Completion),
-submissions: SinglyLinkedList(Completion),
-completions: SinglyLinkedList(Completion),
-cancellations: SinglyLinkedList(Completion),
-preparing: SinglyLinkedList(Completion),
-timers: heap.Intrusive(Timer, void, Timer.less),
-inflight: usize,
-stopped: bool,
-
-pub fn done(self: *Loop) bool {
-    return self.stopped or (self.submissions.is_empty() and
-        self.completions.is_empty() and
-        self.preparing.is_empty() and
-        self.inflight == 0);
-}
-
-pub const RunMode = enum {
-    no_wait,
-    once,
-    until_done,
-};
-
-pub fn init(self: *Loop) !void {
-    const kq = posix.system.kqueue();
-
-    switch (posix.errno(kq)) {
-        .SUCCESS => {},
-        else => |err| return posix.unexpectedErrno(err),
+    pub fn done(self: *Loop) bool {
+        return self.stopped or (self.submissions.is_empty() and
+            self.completions.is_empty() and
+            self.preparing.is_empty() and
+            self.inflight == 0);
     }
 
-    self.* = .{
-        .tasks = undefined,
-        .wakeup = undefined,
-        .kq = kq,
-        .inflight = 0,
-        .stopped = false,
-        .timers = .{ .context = {} },
-        .preparing = .empty,
-        .canceling = .empty,
-        .submissions = .empty,
-        .completions = .empty,
-        .cancellations = .empty,
-        .time = undefined,
+    pub const RunMode = enum {
+        no_wait,
+        once,
+        until_done,
     };
 
-    self.wakeup = try .init();
-    errdefer self.wakeup.deinit();
+    pub fn init(self: *Loop) !void {
+        const kq = posix.system.kqueue();
 
-    self.tasks.init();
+        switch (posix.errno(kq)) {
+            .SUCCESS => {},
+            else => |err| return posix.unexpectedErrno(err),
+        }
 
-    try self.wakeup.register(self);
-}
+        self.* = .{
+            .tasks = undefined,
+            .wakeup = undefined,
+            .kq = kq,
+            .inflight = 0,
+            .stopped = false,
+            .timers = .{ .context = {} },
+            .preparing = .empty,
+            .canceling = .empty,
+            .submissions = .empty,
+            .completions = .empty,
+            .cancellations = .empty,
+            .time = undefined,
+        };
 
-pub fn deinit(self: *Loop) void {
-    assert(self.kq > -1);
+        self.wakeup = try .init();
+        errdefer self.wakeup.deinit();
 
-    _ = posix.system.close(self.kq);
-    self.kq = -1;
-}
+        self.tasks.init();
 
-pub fn run(self: *Loop, mode: Loop.RunMode) !void {
-    switch (mode) {
-        .no_wait => try self.tick(false),
-        .once => try self.tick(true),
-        .until_done => while (!self.done()) try self.tick(true),
+        try self.wakeup.register(self);
     }
-}
 
-pub fn stop(self: *Loop) void {
-    self.stopped = true;
-}
+    pub fn deinit(self: *Loop) void {
+        assert(self.kq > -1);
 
-pub fn tick(self: *Loop, wait: bool) !void {
-    var should_wait: bool = wait;
+        _ = posix.system.close(self.kq);
+        self.kq = -1;
+    }
 
-    while (self.preparing.pop()) |completion| {
-        switch (completion.operation) {
-            .connect => |*data| {
-                var storage: PosixAddress = undefined;
-                const addr_len = addressToPosix(&data.addr, &storage);
-                while (true) {
-                    const result = posix.system.connect(data.socket, &storage.any, addr_len);
+    pub fn run(self: *Loop, mode: Loop.RunMode) !void {
+        switch (mode) {
+            .no_wait => try self.tick(false),
+            .once => try self.tick(true),
+            .until_done => while (!self.done()) try self.tick(true),
+        }
+    }
 
-                    switch (posix.errno(result)) {
-                        .INTR => continue,
+    pub fn stop(self: *Loop) void {
+        self.stopped = true;
+    }
 
-                        .AGAIN,
-                        .INPROGRESS,
-                        => self.submissions.append(completion),
+    pub fn tick(self: *Loop, wait: bool) !void {
+        var should_wait: bool = wait;
 
-                        .SUCCESS => {
-                            completion.state = .completed;
-                            self.completions.append(completion);
-                        },
+        while (self.preparing.pop()) |completion| {
+            switch (completion.operation) {
+                .connect => |*data| {
+                    var storage: PosixAddress = undefined;
+                    const addr_len = addressToPosix(&data.addr, &storage);
+                    while (true) {
+                        const result = posix.system.connect(data.socket, &storage.any, addr_len);
 
-                        else => |err| completion.result = .{
-                            .connect = posix.unexpectedErrno(err),
-                        },
+                        switch (posix.errno(result)) {
+                            .INTR => continue,
+
+                            .AGAIN,
+                            .INPROGRESS,
+                            => self.submissions.append(completion),
+
+                            .SUCCESS => {
+                                completion.state = .completed;
+                                self.completions.append(completion);
+                            },
+
+                            else => |err| completion.result = .{
+                                .connect = posix.unexpectedErrno(err),
+                            },
+                        }
+                        break;
                     }
-                    break;
-                }
-            },
-            .shutdown => |*data| {
-                const rc = posix.system.shutdown(data.socket, switch (data.how) {
-                    .recv => posix.SHUT.RD,
-                    .send => posix.SHUT.WR,
-                    .both => posix.SHUT.RDWR,
-                });
-
-                completion.result = switch (posix.errno(rc)) {
-                    .SUCCESS => .{ .shutdown = {} },
-                    else => .{ .shutdown = error.Unexpected },
-                };
-                completion.state = .completed;
-                self.completions.append(completion);
-            },
-            .close => |data| {
-                switch (posix.errno(system.close(data))) {
-                    .SUCCESS, .INTR => {},
-                    .BADF => unreachable,
-                    else => unreachable,
-                }
-                completion.result = .{ .close = {} };
-
-                completion.state = .completed;
-                self.completions.append(completion);
-            },
-            else => unreachable,
-        }
-    }
-
-    while (self.cancellations.pop()) |completion| {
-        const target: *Completion = completion.operation.cancel;
-        switch (target.state) {
-            .canceled, .idle => {},
-            .completed, .submitted => target.canceled(),
-            .active => switch (target.operation) {
-                .timer => |*timer_op| {
-                    self.timers.remove(timer_op);
-                    target.canceled();
-                    self.inflight -= 1;
-                    self.completions.append(target);
                 },
-                .read => {
-                    target.stopped.store(true, .release);
+                .shutdown => |*data| {
+                    const rc = posix.system.shutdown(data.socket, switch (data.how) {
+                        .recv => posix.SHUT.RD,
+                        .send => posix.SHUT.WR,
+                        .both => posix.SHUT.RDWR,
+                    });
+
+                    completion.result = switch (posix.errno(rc)) {
+                        .SUCCESS => .{ .shutdown = {} },
+                        else => .{ .shutdown = error.Unexpected },
+                    };
+                    completion.state = .completed;
+                    self.completions.append(completion);
                 },
-                else => {
-                    target.state = .canceled;
-                    self.canceling.append(target);
+                .close => |data| {
+                    switch (posix.errno(system.close(data))) {
+                        .SUCCESS, .INTR => {},
+                        .BADF => unreachable,
+                        else => unreachable,
+                    }
+                    completion.result = .{ .close = {} };
+
+                    completion.state = .completed;
+                    self.completions.append(completion);
                 },
-            },
-        }
-        completion.result = .cancel;
-        _ = completion.callback(completion);
-    }
-
-    var kevents: [256]Kevent = undefined;
-
-    while (!self.canceling.is_empty() or
-        !self.submissions.is_empty())
-    {
-        var submitted: usize = 0;
-
-        while (submitted < kevents.len) {
-            const event = &kevents[submitted];
-            const completion = self.canceling.pop() orelse break;
-            submitted += 1;
-
-            assert(completion.state == .canceled);
-            self.inflight -= 1;
-
-            completion.kevent(event);
-            event.flags = std.c.EV.DELETE;
-            completion.canceled();
-            self.completions.append(completion);
+                else => unreachable,
+            }
         }
 
-        var active: usize = 0;
+        while (self.cancellations.pop()) |completion| {
+            const target: *Completion = completion.operation.cancel;
+            switch (target.state) {
+                .canceled, .idle => {},
+                .completed, .submitted => target.canceled(),
+                .active => switch (target.operation) {
+                    .timer => |*timer_op| {
+                        self.timers.remove(timer_op);
+                        target.canceled();
+                        self.inflight -= 1;
+                        self.completions.append(target);
+                    },
+                    .read => {
+                        target.stopped.store(true, .release);
+                    },
+                    else => {
+                        target.state = .canceled;
+                        self.canceling.append(target);
+                    },
+                },
+            }
+            completion.result = .cancel;
+            _ = completion.callback(completion);
+        }
 
-        while (submitted < kevents.len) {
-            const completion = self.submissions.pop() orelse break;
+        var kevents: [256]Kevent = undefined;
 
-            if (completion.state == .completed) {
+        while (!self.canceling.is_empty() or
+            !self.submissions.is_empty())
+        {
+            var submitted: usize = 0;
+
+            while (submitted < kevents.len) {
+                const event = &kevents[submitted];
+                const completion = self.canceling.pop() orelse break;
+                submitted += 1;
+
+                assert(completion.state == .canceled);
+                self.inflight -= 1;
+
+                completion.kevent(event);
+                event.flags = std.c.EV.DELETE;
+                completion.canceled();
                 self.completions.append(completion);
-                continue;
             }
 
-            assert(completion.state == .submitted);
+            var active: usize = 0;
 
-            const event = &kevents[active];
-            completion.kevent(event);
-            completion.state = .active;
-            active += 1;
-            submitted += 1;
+            while (submitted < kevents.len) {
+                const completion = self.submissions.pop() orelse break;
+
+                if (completion.state == .completed) {
+                    self.completions.append(completion);
+                    continue;
+                }
+
+                assert(completion.state == .submitted);
+
+                const event = &kevents[active];
+                completion.kevent(event);
+                completion.state = .active;
+                active += 1;
+                submitted += 1;
+            }
+
+            var timeout = std.mem.zeroes(posix.timespec);
+
+            const completed = try kevent(
+                self.kq,
+                kevents[0..submitted],
+                kevents[0..kevents.len],
+                &timeout,
+            );
+
+            self.inflight += active;
+
+            for (kevents[0..completed]) |ev| {
+                if (ev.udata == 0) continue;
+
+                if (ev.flags & std.c.EV.DELETE != 0) continue;
+
+                self.inflight -= 1;
+
+                const c: *Completion = @ptrFromInt(@as(usize, @intCast(ev.udata)));
+
+                if (ev.flags & std.c.EV.ERROR != 0) {
+                    @panic("something go wrong with the kqueue submisssion");
+                } else {
+                    c.perform();
+                }
+
+                assert(c.result != null);
+                c.state = .completed;
+                self.completions.append(c);
+            }
         }
 
-        var timeout = std.mem.zeroes(posix.timespec);
+        self.time.update();
+
+        const now_timer: Timer = .{ .next = self.time.now, .ms = 0, .completion = undefined };
+        while (self.timers.peek()) |t| {
+            should_wait = false;
+
+            if (!Timer.less({}, t, &now_timer)) break;
+
+            assert(self.timers.deleteMin().? == t);
+
+            const completion = t.completion;
+            assert(completion.state == .active);
+
+            completion.perform();
+            completion.state = .idle;
+
+            self.inflight -= 1;
+
+            if (completion.callback(completion)) {
+                t.next = self.time.next_tick(t.ms);
+                self.timers.insert(t);
+                completion.state = .active;
+                completion.result = null;
+                self.inflight += 1;
+            }
+        }
+
+        while (self.tasks.pop()) |c| {
+            if (c.stopped.raw) c.canceled();
+            c.state = .completed;
+            self.inflight -= 1;
+            self.completions.append(c);
+        }
+
+        while (self.completions.pop()) |completion| {
+            should_wait = false;
+
+            assert(completion.state == .completed);
+            assert(completion.result != null);
+
+            completion.state = .idle;
+
+            if (completion.callback(completion)) {
+                completion.result = null;
+                self.submit(completion);
+            }
+        }
+
+        const timeout: ?posix.timespec = timeout: {
+            if (!should_wait) break :timeout std.mem.zeroes(posix.timespec);
+            const t = self.timers.peek() orelse break :timeout null;
+
+            // Determine the time in milliseconds.
+            const ms_now = @as(u64, @intCast(self.time.now.sec)) * std.time.ms_per_s +
+                @as(u64, @intCast(self.time.now.nsec)) / std.time.ns_per_ms;
+            const ms_next = @as(u64, @intCast(t.next.sec)) * std.time.ms_per_s +
+                @as(u64, @intCast(t.next.nsec)) / std.time.ns_per_ms;
+            const ms = ms_next -| ms_now;
+
+            // Convert to s/ns for the timespec
+            const sec = ms / std.time.ms_per_s;
+            const nsec = (ms % std.time.ms_per_s) * std.time.ns_per_ms;
+            break :timeout .{ .sec = @intCast(sec), .nsec = @intCast(nsec) };
+        };
 
         const completed = try kevent(
             self.kq,
-            kevents[0..submitted],
+            kevents[0..0],
             kevents[0..kevents.len],
-            &timeout,
+            if (timeout) |*t| t else null,
         );
-
-        self.inflight += active;
 
         for (kevents[0..completed]) |ev| {
             if (ev.udata == 0) continue;
@@ -255,145 +347,53 @@ pub fn tick(self: *Loop, wait: bool) !void {
             }
 
             assert(c.result != null);
-            c.state = .completed;
-            self.completions.append(c);
+            c.state = .idle;
+
+            if (c.callback(c)) {
+                c.result = null;
+                self.submit(c);
+            }
         }
     }
 
-    self.time.update();
+    pub fn submit(self: *Loop, completion: *Completion) void {
+        assert(completion.state == .idle);
 
-    const now_timer: Timer = .{ .next = self.time.now, .ms = 0, .completion = undefined };
-    while (self.timers.peek()) |t| {
-        should_wait = false;
+        switch (completion.operation) {
+            .read => {
+                completion.loop = self;
+                completion.task = .{
+                    .callback = Completion.taskCallback,
+                };
+                completion.state = .active;
+                self.inflight += 1;
+                //TODO: handle the push error
+                scheduler.push(&completion.task) catch unreachable;
+            },
+            .cancel => {
+                completion.state = .submitted;
+                self.cancellations.append(completion);
+            },
+            .machport, .accept, .send, .recv => {
+                completion.state = .submitted;
+                self.submissions.append(completion);
+            },
+            .connect, .shutdown, .close => {
+                completion.state = .submitted;
+                self.preparing.append(completion);
+            },
+            .timer => {
+                const c_timer = completion.operation.timer;
+                completion.operation.timer.next = self.time.next_tick(c_timer.ms);
+                completion.state = .active;
+                self.inflight += 1;
 
-        if (!Timer.less({}, t, &now_timer)) break;
-
-        assert(self.timers.deleteMin().? == t);
-
-        const completion = t.completion;
-        assert(completion.state == .active);
-
-        completion.perform();
-        completion.state = .idle;
-
-        self.inflight -= 1;
-
-        if (completion.callback(completion)) {
-            t.next = self.time.next_tick(t.ms);
-            self.timers.insert(t);
-            completion.state = .active;
-            completion.result = null;
-            self.inflight += 1;
+                self.timers.insert(&completion.operation.timer);
+            },
+            .noop => unreachable,
         }
     }
-
-    while (self.tasks.pop()) |c| {
-        if (c.stopped.raw) c.canceled();
-        c.state = .completed;
-        self.inflight -= 1;
-        self.completions.append(c);
-    }
-
-    while (self.completions.pop()) |completion| {
-        should_wait = false;
-
-        assert(completion.state == .completed);
-        assert(completion.result != null);
-
-        completion.state = .idle;
-
-        if (completion.callback(completion)) {
-            completion.result = null;
-            self.submit(completion);
-        }
-    }
-
-    const timeout: ?posix.timespec = timeout: {
-        if (!should_wait) break :timeout std.mem.zeroes(posix.timespec);
-        const t = self.timers.peek() orelse break :timeout null;
-
-        // Determine the time in milliseconds.
-        const ms_now = @as(u64, @intCast(self.time.now.sec)) * std.time.ms_per_s +
-            @as(u64, @intCast(self.time.now.nsec)) / std.time.ns_per_ms;
-        const ms_next = @as(u64, @intCast(t.next.sec)) * std.time.ms_per_s +
-            @as(u64, @intCast(t.next.nsec)) / std.time.ns_per_ms;
-        const ms = ms_next -| ms_now;
-
-        // Convert to s/ns for the timespec
-        const sec = ms / std.time.ms_per_s;
-        const nsec = (ms % std.time.ms_per_s) * std.time.ns_per_ms;
-        break :timeout .{ .sec = @intCast(sec), .nsec = @intCast(nsec) };
-    };
-
-    const completed = try kevent(
-        self.kq,
-        kevents[0..0],
-        kevents[0..kevents.len],
-        if (timeout) |*t| t else null,
-    );
-
-    for (kevents[0..completed]) |ev| {
-        if (ev.udata == 0) continue;
-
-        if (ev.flags & std.c.EV.DELETE != 0) continue;
-
-        self.inflight -= 1;
-
-        const c: *Completion = @ptrFromInt(@as(usize, @intCast(ev.udata)));
-
-        if (ev.flags & std.c.EV.ERROR != 0) {
-            @panic("something go wrong with the kqueue submisssion");
-        } else {
-            c.perform();
-        }
-
-        assert(c.result != null);
-        c.state = .idle;
-
-        if (c.callback(c)) {
-            c.result = null;
-            self.submit(c);
-        }
-    }
-}
-
-pub fn submit(self: *Loop, completion: *Completion) void {
-    assert(completion.state == .idle);
-
-    switch (completion.operation) {
-        .read => {
-            completion.loop = self;
-            completion.task = .{
-                .callback = Completion.taskCallback,
-            };
-            completion.state = .active;
-            self.inflight += 1;
-            //TODO: handle the push error
-            scheduler.push(&completion.task) catch unreachable;
-        },
-        .cancel => {
-            completion.state = .submitted;
-            self.cancellations.append(completion);
-        },
-        .machport, .accept, .send, .recv => {
-            completion.state = .submitted;
-            self.submissions.append(completion);
-        },
-        .connect, .shutdown, .close => {
-            completion.state = .submitted;
-            self.preparing.append(completion);
-        },
-        .timer => {
-            const c_timer = completion.operation.timer;
-            completion.operation.timer.next = self.time.next_tick(c_timer.ms);
-            completion.state = .active;
-            self.inflight += 1;
-
-            self.timers.insert(&completion.operation.timer);
-        },
-        .noop => unreachable,
-    }
-}
+};
 
 fn kevent(
     kq: posix.fd_t,
