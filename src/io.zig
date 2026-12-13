@@ -53,6 +53,19 @@ pub fn await(
     return waker;
 }
 
+pub fn timer(completion: *Completion, function: anytype, ms: u64) void {
+    completion.set(
+        function,
+        .timer,
+        .{
+            .next = undefined,
+            .completion = completion,
+            .ms = ms,
+        },
+    );
+    local.submit(completion);
+}
+
 test {
     _ = Loop;
 }

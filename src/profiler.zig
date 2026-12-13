@@ -33,7 +33,6 @@ const Profiler = struct {
     writer: Io.File.Writer,
     buffer: [1024]u8,
 
-    loop: io.Loop,
     timer_c: io.Completion,
 
     stop: io.Waker,
@@ -47,7 +46,6 @@ pub fn init() !void {
     if (!enabled) return;
 
     profiler = .{
-        .loop = undefined,
         .writer = undefined,
         .buffer = undefined,
         .arena = .init(global.gpa),
@@ -59,9 +57,6 @@ pub fn init() !void {
         .next_id = .init(0),
         .threads = .init(null),
     };
-
-    try profiler.loop.init();
-    defer profiler.loop.deinit();
 
     errdefer profiler.arena.deinit();
 
@@ -105,7 +100,12 @@ fn run(started: *Io.Event, result: *anyerror!void) void {
 fn __run(
     started: *Io.Event,
 ) !void {
-    io.select(&profiler.loop);
+    var loop: io.Loop = undefined;
+
+    try loop.init();
+    defer loop.deinit();
+
+    io.select(&loop);
 
     profiler.stop = try io.await(&profiler.stop_c, stopCallback);
 
