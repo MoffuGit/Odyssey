@@ -439,6 +439,13 @@ pub fn bind(sock: posix.socket_t, addr: *const posix.sockaddr, len: posix.sockle
 }
 
 pub const mach = struct {
+    pub const PORT = system.MACH.PORT;
+    pub const MSG = system.MACH.MSG;
+    pub const mach_port_name_t = system.mach_port_name_t;
+    pub const mach_task_self = system.mach_task_self;
+    pub const mach_port_allocate = system.mach_port_allocate;
+    pub const mach_port_insert_right = system.mach_port_insert_right;
+    pub const mach_msg = system.mach_msg;
     const mach_port_flavor_t = c_int;
 
     pub extern "c" fn mach_port_set_attributes(
@@ -490,10 +497,12 @@ pub fn kqueue() UnexpectedError!fd_t {
     return kq;
 }
 
+pub const Kevent = std.c.kevent64_s;
+
 pub fn kevent(
     kq: posix.fd_t,
-    changelist: []const std.c.kevent64_s,
-    eventlist: []std.c.kevent64_s,
+    changelist: []const Kevent,
+    eventlist: []Kevent,
     timeout: ?*const posix.timespec,
 ) !usize {
     while (true) {

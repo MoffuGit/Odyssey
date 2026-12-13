@@ -3,6 +3,7 @@ const assert = std.debug.assert;
 const testing = std.testing;
 const meta = std.meta;
 
+const posix = @import("io/posix.zig");
 pub const io = @import("io/kqueue.zig");
 pub const Loop = io.Loop;
 pub const Completion = io.Completion;
@@ -37,7 +38,7 @@ pub fn await(
     const TypeErased =
         struct {
             fn complete(c: *Completion, res: io.Canceled!void) bool {
-                io.mach.drain(c.operation.machport.port) catch |err| log.err("Drain err={}", .{err});
+                posix.mach.drain(c.operation.machport.port) catch |err| log.err("Drain err={}", .{err});
 
                 return @call(.always_inline, function, .{ c, res });
             }
