@@ -75,6 +75,7 @@ pub fn deinit() void {
     scanner.waker.deinit();
     scanner.chunks.deinit();
     scanner.arena.deinit();
+    scanner = undefined;
 }
 
 pub fn stop() void {

@@ -67,6 +67,7 @@ pub fn deinit() void {
     app.display.deinit();
     app.arena.deinit();
     app.chunks.deinit();
+    app = undefined;
 }
 
 pub fn run() !void {

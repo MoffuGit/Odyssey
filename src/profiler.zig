@@ -87,6 +87,7 @@ pub fn deinit() void {
     profiler.file.close(global.io);
     profiler.stop.deinit();
     profiler.arena.deinit();
+    profiler = undefined;
 }
 
 fn run(started: *Io.Event, result: *anyerror!void) void {

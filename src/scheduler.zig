@@ -60,6 +60,7 @@ pub fn deinit() void {
     };
 
     scheduler.arena.deinit();
+    scheduler = undefined;
 }
 
 pub fn taskAdded() void {

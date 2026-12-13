@@ -20,7 +20,7 @@ const heap = datastruct.heap;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Mpsc = datastruct.Mpsc;
 const global = @import("../global.zig");
-const net = @import("../net.zig");
+const net = @import("net.zig");
 const scheduler = @import("../scheduler.zig");
 const Task = scheduler.Task;
 
@@ -1641,13 +1641,13 @@ test "read completion" {
         }
     };
 
+    try scheduler.init();
+    defer scheduler.deinit();
+
     var loop: Loop = undefined;
 
     try loop.init();
     defer loop.deinit();
-
-    try scheduler.init();
-    defer scheduler.deinit();
 
     var temp = std.testing.tmpDir(.{});
     defer temp.cleanup();

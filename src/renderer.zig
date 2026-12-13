@@ -39,6 +39,7 @@ pub fn init() !void {
 
 pub fn deinit() void {
     renderer.deinit();
+    renderer = undefined;
 }
 
 //The sync path i take it from this issue: https://github.com/ocornut/imgui/issues/9500

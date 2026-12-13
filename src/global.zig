@@ -27,6 +27,11 @@ pub fn deinit() void {
     }
 
     temp_storage.arena.deinit();
+
+    gpa = if (builtin.is_test) testing.allocator else undefined;
+    io = if (builtin.is_test) testing.io else undefined;
+    temp_storage = if (builtin.is_test) .@"test" else undefined;
+    cpu_count = 2;
 }
 
 pub fn tarena() Allocator {

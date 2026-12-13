@@ -54,6 +54,7 @@ pub fn init() !void {
 pub fn deinit() void {
     cache.atlas.deinit();
     cache.arena.deinit();
+    cache = undefined;
 }
 
 pub fn fromPath(abs_path: []const u8, index: u32, io: Io) !Tag {

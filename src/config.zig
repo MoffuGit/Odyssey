@@ -45,6 +45,7 @@ pub fn init() !void {
 pub fn deinit() void {
     config.cache.deinit(global.gpa);
     config.chunks.deinit();
+    config = undefined;
 }
 
 pub fn root() *Property {

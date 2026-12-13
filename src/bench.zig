@@ -17,9 +17,14 @@ pub const mode: enum { smoke, benchmark } =
 const seed_benchmark: u64 = 42;
 
 test "benchmark: API tutorial" { // `benchmark:` in the name is important!
-    const io = std.Io.Threaded.global_single_threaded.io();
+    if (Bench.mode == .smoke) return;
 
-    global.init(undefined, io);
+    const gpa = std.heap.c_allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+
+    try global.init(gpa, threaded.io());
+    defer global.deinit();
 
     var bench: Bench = .init();
     defer bench.deinit();

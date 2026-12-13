@@ -105,6 +105,7 @@ pub fn deinit() void {
     core.frame_arena.deinit();
     core.arena.deinit();
     core.chunks.deinit();
+    core = undefined;
 }
 
 fn run(started: *Io.Event, result: *anyerror!void) void {
