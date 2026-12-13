@@ -5,7 +5,6 @@ const Io = std.Io;
 const assert = std.debug.assert;
 const testing = std.testing;
 
-const async = @import("async.zig");
 const cfg = @import("config.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
 const core = @import("core.zig");
@@ -19,6 +18,7 @@ const Display = @import("display.zig");
 const embedded = @import("embedded.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
+const io = @import("io.zig");
 const prof = @import("profiler.zig");
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
@@ -72,7 +72,7 @@ pub fn deinit() void {
 pub fn run() !void {
     _ = try cfg.insert(cfg.root(), "workspace");
 
-    try async.run(.until_done);
+    try io.run(.until_done);
 }
 
 pub fn displayCallback() bool {
@@ -85,7 +85,7 @@ pub fn display() !void {
     prof.enter(@src(), "enter frame", .{});
     defer prof.leave();
 
-    if (app.quit) async.stop();
+    if (app.quit) io.stop();
 
     win.poll();
 

@@ -7,6 +7,7 @@ const Io = std.Io;
 const Duration = Io.Duration;
 const Timestamp = Io.Timestamp;
 
+const global = @import("global.zig");
 const log = @import("log.zig");
 
 pub const mode: enum { smoke, benchmark } =
@@ -17,6 +18,9 @@ const seed_benchmark: u64 = 42;
 
 test "benchmark: API tutorial" { // `benchmark:` in the name is important!
     const io = std.Io.Threaded.global_single_threaded.io();
+
+    global.init(undefined, io);
+
     var bench: Bench = .init();
     defer bench.deinit();
 
@@ -28,9 +32,9 @@ test "benchmark: API tutorial" { // `benchmark:` in the name is important!
     const a = parameter("a", 1, 1_000);
     const b = parameter("b", 2, 2_000);
 
-    bench.start(io);
+    bench.start();
     const c = a + b;
-    const elapsed = bench.stop(io);
+    const elapsed = bench.stop();
 
     // Always print a "hash" of the run:
     // - to prevent compiler from optimizing the code away,
@@ -79,18 +83,18 @@ pub fn parameter(
     return value;
 }
 
-pub fn start(bench: *Bench, io: Io) void {
+pub fn start(bench: *Bench) void {
     assert(bench.timestamp == null);
     defer assert(bench.timestamp != null);
 
-    bench.timestamp = .now(io, .awake);
+    bench.timestamp = .now(global.io, .awake);
 }
 
-pub fn stop(bench: *Bench, io: Io) Duration {
+pub fn stop(bench: *Bench) Duration {
     assert(bench.timestamp != null);
     defer assert(bench.timestamp == null);
 
-    const instant_stop: Timestamp = .now(io, .awake);
+    const instant_stop: Timestamp = .now(global.io, .awake);
     const elapsed = bench.timestamp.?.durationTo(instant_stop);
     bench.timestamp = null;
     return elapsed;

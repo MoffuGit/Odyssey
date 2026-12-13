@@ -5,7 +5,6 @@ const Io = std.Io;
 const testing = std.testing;
 const assert = std.debug.assert;
 
-const async = @import("async.zig");
 const Bench = @import("bench.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
@@ -17,6 +16,7 @@ const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
+const io = @import("io.zig");
 const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
@@ -39,10 +39,10 @@ pub const Core = struct {
     frame: u64,
 
     future: Io.Future(void),
-    wakeup: async.Waker,
-    wakeup_c: async.Completion,
-    stop: async.Waker,
-    stop_c: async.Completion,
+    wakeup: io.Waker,
+    wakeup_c: io.Completion,
+    stop: io.Waker,
+    stop_c: io.Completion,
 
     worktree_cache: HashTable(Key, Worktree, Worktree.Context),
 };
@@ -118,33 +118,36 @@ fn run(started: *Io.Event, result: *anyerror!void) void {
 fn __run(
     started: *Io.Event,
 ) !void {
-    try async.init();
-    defer async.deinit();
+    var loop: io.Loop = undefined;
+    try loop.init();
+    defer loop.deinit();
+
+    io.select(&loop);
 
     try scanner.init();
     defer scanner.deinit();
 
-    core.wakeup = try async.await(&core.wakeup_c, wakeupCallback);
-    core.stop = try async.await(&core.stop_c, stopCallback);
+    core.wakeup = try io.await(&core.wakeup_c, wakeupCallback);
+    core.stop = try io.await(&core.stop_c, stopCallback);
 
     started.set(global.io);
 
-    async.run(.until_done) catch |err| {
+    io.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
     };
 }
 
-fn stopCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+fn stopCallback(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     scanner.stop();
-    async.stop();
+    io.stop();
     core.messages.close(global.io);
 
     return false;
 }
 
-fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+fn wakeupCallback(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     processMessages() catch |err| log.err("Err={}", .{err});
@@ -388,9 +391,8 @@ test "benchmark: Worktree initial scan" {
     const gpa = std.heap.c_allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    const io = threaded.io();
 
-    try global.init(gpa, io);
+    try global.init(gpa, threaded.io());
     defer global.deinit();
 
     try init();
@@ -407,7 +409,7 @@ test "benchmark: Worktree initial scan" {
     var durations: [8]Io.Duration = undefined;
 
     for (0..durations.len) |idx| {
-        bench.start(io);
+        bench.start();
 
         try pushCmd(.{ .open_worktree = chromium_path });
         try processEvents();
@@ -418,10 +420,10 @@ test "benchmark: Worktree initial scan" {
             try processEvents();
             if (worktree(key)) |w| if (w.status == .idle) break;
 
-            try io.sleep(.fromMilliseconds(16), .awake);
+            try global.io.sleep(.fromMilliseconds(16), .awake);
         }
 
-        durations[idx] = bench.stop(io);
+        durations[idx] = bench.stop();
 
         try pushCmd(.{ .close_worktree = key });
         try processEvents();

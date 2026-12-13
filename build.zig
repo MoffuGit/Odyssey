@@ -56,8 +56,6 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-        .sanitize_c = .off,
         .imports = &.{
             .{ .name = "objc", .module = objc.module("objc") },
             .{ .name = "macos", .module = macos.module("macos") },

@@ -8,7 +8,6 @@ const heap = std.heap;
 const Timestamp = Io.Timestamp;
 const builtin = @import("builtin");
 
-const async = @import("async.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
 const constants = @import("constants.zig");
 const max_path_len = constants.max_path_len;
@@ -20,6 +19,7 @@ const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Key = datastruct.slotmap.Key;
 const global = @import("global.zig");
+const io = @import("io.zig");
 const Walker = @import("scanner/darwin.zig");
 const gitignore = @import("scanner/gitignore.zig");
 const GitIgnore = gitignore.GitIgnore;
@@ -38,8 +38,8 @@ const Scanner = struct {
     mutex: Io.Mutex,
     worktrees: HashTable(Key, Worktree, Key.Context),
 
-    waker: async.Waker,
-    waker_c: async.Completion,
+    waker: io.Waker,
+    waker_c: io.Completion,
 
     last_update: atomic.Value(i64),
     stopped: atomic.Value(bool),
@@ -63,7 +63,7 @@ pub fn init() !void {
 
     try scanner.worktrees.init(64, .{}, arena);
 
-    scanner.waker = try async.await(&scanner.waker_c, wakeupCallback);
+    scanner.waker = try io.await(&scanner.waker_c, wakeupCallback);
 }
 
 pub fn deinit() void {
@@ -174,7 +174,7 @@ fn taskCallback(s_task: *scheduler.Task) void {
     }
 }
 
-fn wakeupCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+fn wakeupCallback(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     const chunks = scanner.chunks.threadSafeAllocator();

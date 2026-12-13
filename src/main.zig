@@ -1,7 +1,6 @@
 const std = @import("std");
 
 const app = @import("app.zig");
-const async = @import("async.zig");
 const Bench = @import("bench.zig");
 const Buffer = @import("buffer.zig");
 const ChunkAllocator = @import("chunk_allocator.zig");
@@ -10,6 +9,7 @@ const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
+const io = @import("io.zig");
 const log = @import("log.zig");
 const patch = @import("patch.zig");
 const prof = @import("profiler.zig");
@@ -24,17 +24,18 @@ pub const std_options: std.Options = .{
 };
 
 pub fn main(init: std.process.Init) !void {
-    const gpa = init.gpa;
-    const io = init.io;
-
-    try global.init(gpa, io);
+    try global.init(init.gpa, init.io);
     defer global.deinit();
+
+    var loop: io.Loop = undefined;
+
+    try loop.init();
+    defer loop.deinit();
+
+    io.select(&loop);
 
     try prof.init();
     defer prof.deinit();
-
-    try async.init();
-    defer async.deinit();
 
     try core.init();
     defer core.deinit();
@@ -74,6 +75,6 @@ test {
     _ = Buffer;
     _ = ChunkAllocator;
     _ = datastruct;
-    _ = async;
+    _ = io;
     _ = config;
 }

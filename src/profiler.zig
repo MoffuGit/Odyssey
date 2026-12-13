@@ -16,10 +16,10 @@ const SourceLocation = std.lang.SourceLocation;
 
 pub const enabled: bool = @import("profiler_options").profile;
 
-const async = @import("async.zig");
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
 const global = @import("global.zig");
+const io = @import("io.zig");
 const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);
@@ -33,10 +33,11 @@ const Profiler = struct {
     writer: Io.File.Writer,
     buffer: [1024]u8,
 
-    timer_c: async.Completion,
+    loop: io.Loop,
+    timer_c: io.Completion,
 
-    stop: async.Waker,
-    stop_c: async.Completion,
+    stop: io.Waker,
+    stop_c: io.Completion,
 
     next_id: atomic.Value(u64),
     threads: atomic.Value(?*Thread),
@@ -46,6 +47,7 @@ pub fn init() !void {
     if (!enabled) return;
 
     profiler = .{
+        .loop = undefined,
         .writer = undefined,
         .buffer = undefined,
         .arena = .init(global.gpa),
@@ -57,6 +59,9 @@ pub fn init() !void {
         .next_id = .init(0),
         .threads = .init(null),
     };
+
+    try profiler.loop.init();
+    defer profiler.loop.deinit();
 
     errdefer profiler.arena.deinit();
 
@@ -100,29 +105,28 @@ fn run(started: *Io.Event, result: *anyerror!void) void {
 fn __run(
     started: *Io.Event,
 ) !void {
-    try async.init();
-    defer async.deinit();
+    io.select(&profiler.loop);
 
-    profiler.stop = try async.await(&profiler.stop_c, stopCallback);
+    profiler.stop = try io.await(&profiler.stop_c, stopCallback);
 
-    async.timer(&profiler.timer_c, tickCallback, 16);
+    io.timer(&profiler.timer_c, tickCallback, 16);
 
     started.set(global.io);
 
-    async.run(.until_done) catch |err| {
+    io.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
     };
 }
 
-fn stopCallback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+fn stopCallback(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
-    async.stop();
+    io.stop();
 
     return false;
 }
 
-fn tickCallback(_: *async.Completion, _: *async.Loop, _: anyerror!void) bool {
+fn tickCallback(_: *io.Completion, _: anyerror!void) bool {
     __tick() catch |err| log.err("Err={}", .{err});
 
     return true;

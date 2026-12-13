@@ -1,0 +1,58 @@
+const std = @import("std");
+const assert = std.debug.assert;
+const testing = std.testing;
+const meta = std.meta;
+
+pub const Loop = @import("io/kqueue.zig");
+pub const Completion = Loop.Completion;
+pub const Waker = Loop.Waker;
+
+const log = std.log.scoped(.io);
+
+threadlocal var local: *Loop = undefined;
+
+pub fn select(loop: *Loop) void {
+    local = loop;
+}
+
+pub fn run(mode: Loop.RunMode) !void {
+    switch (mode) {
+        .no_wait => try local.tick(false),
+        .once => try local.tick(true),
+        .until_done => while (!local.done()) try local.tick(true),
+    }
+}
+
+pub fn stop() void {
+    local.stopped = true;
+}
+
+pub fn await(
+    completion: *Completion,
+    function: anytype,
+) !Waker {
+    const waker: Waker = try .init();
+
+    const TypeErased =
+        struct {
+            fn complete(c: *Completion, res: Loop.Canceled!void) bool {
+                Loop.mach.drain(c.operation.machport.port);
+
+                return @call(.always_inline, function, .{ c, res });
+            }
+        };
+
+    completion.set(
+        TypeErased.complete,
+        .machport,
+        .{ .port = waker.port, .buffer = .{ .array = undefined } },
+    );
+
+    local.submit(completion);
+
+    return waker;
+}
+
+test {
+    _ = Loop;
+}

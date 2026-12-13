@@ -3,15 +3,15 @@ const std = @import("std");
 const macos = @import("macos");
 const objc = @import("objc");
 
-const async = @import("async.zig");
+const io = @import("io.zig");
 
 const log = std.log.scoped(.display);
 
 const Display = @This();
 
-display_c: async.Completion,
+display_c: io.Completion,
 display_link: *macos.video.DisplayLink,
-waker: async.Waker,
+waker: io.Waker,
 
 pub fn init(self: *Display, comptime function: *const fn () bool) !void {
     self.* = .{
@@ -21,7 +21,7 @@ pub fn init(self: *Display, comptime function: *const fn () bool) !void {
     };
 
     const Callback = struct {
-        pub fn callback(_: *async.Completion, _: *async.Loop, res: anyerror!void) bool {
+        pub fn callback(_: *io.Completion, res: anyerror!void) bool {
             res catch unreachable;
 
             const pool = objc.AutoreleasePool.init();
@@ -31,16 +31,16 @@ pub fn init(self: *Display, comptime function: *const fn () bool) !void {
         }
     };
 
-    self.waker = try async.await(&self.display_c, Callback.callback);
+    self.waker = try io.await(&self.display_c, Callback.callback);
     errdefer self.waker.deinit();
 
     self.display_link = try macos.video.DisplayLink.createWithActiveCGDisplays();
     errdefer self.display_link.release();
 
     try self.display_link.setOutputCallback(
-        async.Waker,
+        io.Waker,
         struct {
-            fn callback(_: *macos.video.DisplayLink, ud: ?*async.Waker) void {
+            fn callback(_: *macos.video.DisplayLink, ud: ?*io.Waker) void {
                 if (ud) |waker| {
                     waker.wake() catch unreachable;
                 }
