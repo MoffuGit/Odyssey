@@ -37,7 +37,7 @@ pub fn await(
     const TypeErased =
         struct {
             fn complete(c: *Completion, res: io.Canceled!void) bool {
-                io.mach.drain(c.operation.machport.port);
+                io.mach.drain(c.operation.machport.port) catch |err| log.err("Drain err={}", .{err});
 
                 return @call(.always_inline, function, .{ c, res });
             }

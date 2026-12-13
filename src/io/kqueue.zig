@@ -5,8 +5,6 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const posix = std.posix;
-const system = posix.system;
 const testing = std.testing;
 const Io = std.Io;
 const meta = std.meta;
@@ -20,9 +18,12 @@ const heap = datastruct.heap;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const Mpsc = datastruct.Mpsc;
 const global = @import("../global.zig");
-const net = @import("net.zig");
 const scheduler = @import("../scheduler.zig");
 const Task = scheduler.Task;
+const net = @import("net.zig");
+const posix = @import("posix.zig");
+const system = posix.system;
+pub const mach = posix.mach;
 
 const log = std.log.scoped(.kqueue);
 
@@ -54,17 +55,10 @@ pub const Loop = struct {
     };
 
     pub fn init(self: *Loop) !void {
-        const kq = posix.system.kqueue();
-
-        switch (posix.errno(kq)) {
-            .SUCCESS => {},
-            else => |err| return posix.unexpectedErrno(err),
-        }
-
         self.* = .{
             .tasks = undefined,
             .wakeup = undefined,
-            .kq = kq,
+            .kq = try posix.kqueue(),
             .inflight = 0,
             .stopped = false,
             .timers = .{ .context = {} },
@@ -87,7 +81,7 @@ pub const Loop = struct {
     pub fn deinit(self: *Loop) void {
         assert(self.kq > -1);
 
-        _ = posix.system.close(self.kq);
+        posix.close(self.kq);
         self.kq = -1;
     }
 
@@ -109,50 +103,30 @@ pub const Loop = struct {
         while (self.preparing.pop()) |completion| {
             switch (completion.operation) {
                 .connect => |*data| {
-                    var storage: PosixAddress = undefined;
-                    const addr_len = addressToPosix(&data.addr, &storage);
-                    while (true) {
-                        const result = posix.system.connect(data.socket, &storage.any, addr_len);
+                    if (posix.connect(data.socket, &data.addr, data.addr_len)) {
+                        completion.state = .completed;
+                        self.completions.append(completion);
+                    } else |err| {
+                        switch (err) {
+                            error.WouldBlock => self.submissions.append(completion),
 
-                        switch (posix.errno(result)) {
-                            .INTR => continue,
-
-                            .AGAIN,
-                            .INPROGRESS,
-                            => self.submissions.append(completion),
-
-                            .SUCCESS => {
-                                completion.state = .completed;
-                                self.completions.append(completion);
-                            },
-
-                            else => |err| completion.result = .{
-                                .connect = posix.unexpectedErrno(err),
-                            },
+                            else => completion.result = .{ .connect = err },
                         }
-                        break;
                     }
                 },
                 .shutdown => |*data| {
-                    const rc = posix.system.shutdown(data.socket, switch (data.how) {
-                        .recv => posix.SHUT.RD,
-                        .send => posix.SHUT.WR,
-                        .both => posix.SHUT.RDWR,
-                    });
-
-                    completion.result = switch (posix.errno(rc)) {
-                        .SUCCESS => .{ .shutdown = {} },
-                        else => .{ .shutdown = error.Unexpected },
+                    completion.result = .{
+                        .shutdown = posix.shutdown(data.socket, switch (data.how) {
+                            .recv => posix.SHUT.RD,
+                            .send => posix.SHUT.WR,
+                            .both => posix.SHUT.RDWR,
+                        }),
                     };
                     completion.state = .completed;
                     self.completions.append(completion);
                 },
                 .close => |data| {
-                    switch (posix.errno(system.close(data))) {
-                        .SUCCESS, .INTR => {},
-                        .BADF => unreachable,
-                        else => unreachable,
-                    }
+                    posix.close(data);
                     completion.result = .{ .close = {} };
 
                     completion.state = .completed;
@@ -229,7 +203,7 @@ pub const Loop = struct {
 
             var timeout = std.mem.zeroes(posix.timespec);
 
-            const completed = try kevent(
+            const completed = try posix.kevent(
                 self.kq,
                 kevents[0..submitted],
                 kevents[0..kevents.len],
@@ -324,7 +298,7 @@ pub const Loop = struct {
             break :timeout .{ .sec = @intCast(sec), .nsec = @intCast(nsec) };
         };
 
-        const completed = try kevent(
+        const completed = try posix.kevent(
             self.kq,
             kevents[0..0],
             kevents[0..kevents.len],
@@ -395,42 +369,11 @@ pub const Loop = struct {
     }
 };
 
-fn kevent(
-    kq: posix.fd_t,
-    changelist: []const Kevent,
-    eventlist: []Kevent,
-    timeout: ?*const posix.timespec,
-) !usize {
-    while (true) {
-        const rc = std.c.kevent64(
-            kq,
-            changelist.ptr,
-            @intCast(changelist.len),
-            eventlist.ptr,
-            @intCast(eventlist.len),
-            .{},
-            timeout,
-        );
-
-        switch (posix.errno(rc)) {
-            .SUCCESS => return @intCast(rc),
-            .INTR => continue,
-            .ACCES => return error.AccessDenied,
-            .NOENT => return error.EventNotFound,
-            .NOMEM => return error.SystemResources,
-            else => return error.Unexpected,
-        }
-    }
-}
-
 pub const Time = struct {
     now: posix.timespec,
 
     pub fn update(self: *Time) void {
-        switch (posix.errno(posix.system.clock_gettime(posix.CLOCK.MONOTONIC, &self.now))) {
-            .SUCCESS => {},
-            else => {},
-        }
+        posix.getTime(posix.CLOCK.MONOTONIC, &self.now);
     }
 
     pub fn next_tick(self: *Time, next_ms: u64) posix.timespec {
@@ -485,13 +428,14 @@ pub const Accept = struct {
 };
 
 pub const Receive = struct {
-    fd: posix.fd_t,
+    socket: posix.socket_t,
     buffer: ReadBuffer,
 };
 
 pub const Connect = struct {
     socket: posix.socket_t,
-    addr: net.IpAddress,
+    addr: posix.sockaddr,
+    addr_len: posix.socklen_t,
 };
 
 const Send = struct {
@@ -729,7 +673,7 @@ pub const Completion = struct {
                 .ext = .{ 0, 0 },
             },
             .recv => |v| event.* = .{
-                .ident = @intCast(v.fd),
+                .ident = @intCast(v.socket),
                 .filter = std.c.EVFILT.WRITE,
                 .flags = std.c.EV.ADD | std.c.EV.ENABLE | posix.system.EV.ONESHOT,
                 .fflags = 0,
@@ -754,71 +698,10 @@ pub const Completion = struct {
                     .array => |*array| array[0..array.len],
                 };
 
-                const limit = switch (builtin.target.os.tag) {
-                    .linux => 0x7ffff000,
-                    .macos, .ios, .watchos, .tvos => std.math.maxInt(i32),
-                    else => std.math.maxInt(isize),
-                };
-
-                while (true) {
-                    const rc = system.read(data.fd, buffer.ptr, @min(limit, buffer.len));
-
-                    self.result = .{
-                        .read = switch (posix.errno(rc)) {
-                            .INTR => continue,
-                            .SUCCESS => @intCast(rc),
-                            .SRCH => error.ProcessNotFound,
-                            .AGAIN => error.WouldBlock,
-                            .BADF => error.NotOpenForReading,
-                            .IO => error.InputOutput,
-                            .ISDIR => error.IsDir,
-                            .NOBUFS, .NOMEM => error.SystemResources,
-                            .NOTCONN => error.SocketNotConnected,
-                            .CONNRESET => error.ConnectionResetByPeer,
-                            .TIMEDOUT => error.ConnectionTimedOut,
-                            .FAULT, .INVAL => unreachable,
-                            else => |err| posix.unexpectedErrno(err),
-                        },
-                    };
-
-                    break;
-                }
+                self.result = .{ .read = posix.read(data.fd, buffer) };
             },
             .accept => |*data| {
-                while (true) {
-                    const rc = posix.system.accept(data.socket, &data.addr, &data.addr_size);
-                    self.result = .{
-                        .accept = switch (posix.errno(rc)) {
-                            .SUCCESS => bkl: {
-                                const fd: posix.fd_t = @intCast(rc);
-
-                                if (data.flags & posix.SOCK.CLOEXEC != 0) {
-                                    setCloexec(fd) catch |err| break :bkl err;
-                                }
-                                break :bkl fd;
-                            },
-                            .INTR => {
-                                continue;
-                            },
-                            .AGAIN => |err| errnoBug(err),
-                            .BADF => |err| errnoBug(err),
-                            .CONNABORTED => error.ConnectionAborted,
-                            .FAULT => |err| errnoBug(err),
-                            .INVAL => error.SocketNotListening,
-                            .NOTSOCK => |err| errnoBug(err),
-                            .MFILE => error.ProcessFdQuotaExceeded,
-                            .NFILE => error.SystemFdQuotaExceeded,
-                            .NOBUFS => error.SystemResources,
-                            .NOMEM => error.SystemResources,
-                            .OPNOTSUPP => |err| errnoBug(err),
-                            .PROTO => error.ProtocolFailure,
-                            .PERM => error.BlockedByFirewall,
-                            else => |err| errnoBug(err),
-                        },
-                    };
-
-                    break;
-                }
+                self.result = .{ .accept = posix.accept(data.socket, &data.addr, &data.addr_size, data.flags) };
             },
             .connect => |*data| {
                 self.result = .{ .connect = {} };
@@ -859,40 +742,15 @@ pub const Completion = struct {
                     .array => |*array| array[0..array.len],
                 };
 
-                while (true) {
-                    const rc = system.sendto(data.fd, buffer.ptr, buffer.len, 0, null, 0);
-                    self.result = .{ .send = switch (posix.errno(rc)) {
-                        .SUCCESS => @intCast(rc),
-                        .INTR => continue,
-
-                        .ACCES => error.AccessDenied,
-                        .BADF, .DESTADDRREQ, .FAULT, .ISCONN, .NOTSOCK, .OPNOTSUPP => unreachable,
-                        else => |err| posix.unexpectedErrno(err),
-                    } };
-
-                    break;
-                }
+                self.result = .{ .send = posix.send(data.fd, buffer) };
             },
             .recv => |*data| {
                 const buffer = switch (data.buffer) {
                     .slice => |slice| slice,
                     .array => |*array| array[0..array.len],
                 };
-                while (true) {
-                    const rc = system.recvfrom(data.fd, buffer.ptr, buffer.len, 0, null, null);
-                    self.result = .{ .recv = switch (posix.errno(rc)) {
-                        .SUCCESS => @intCast(rc),
-                        .INTR => continue,
-                        .AGAIN => error.WouldBlock,
-                        .NOMEM => error.SystemResources,
-                        .CONNREFUSED => error.ConnectionRefused,
-                        .CONNRESET => error.ConnectionResetByPeer,
-                        .TIMEDOUT => error.ConnectionTimedOut,
-                        .BADF, .FAULT, .INVAL, .NOTSOCK => unreachable,
-                        else => |err| posix.unexpectedErrno(err),
-                    } };
-                    break;
-                }
+
+                self.result = .{ .recv = posix.recv(data.socket, buffer) };
             },
         }
     }
@@ -944,187 +802,6 @@ pub const Completion = struct {
     };
 };
 
-pub fn errnoBug(err: posix.E) error{Unexpected} {
-    if (builtin.mode == .debug) std.debug.panic("programmer bug caused syscall error: {t}", .{err});
-    return error.Unexpected;
-}
-
-pub fn posixAddressFamily(a: *const net.IpAddress) posix.sa_family_t {
-    return switch (a.*) {
-        .ip4 => posix.AF.INET,
-        .ip6 => posix.AF.INET6,
-    };
-}
-
-pub const PosixAddress = extern union {
-    any: posix.sockaddr,
-    in: posix.sockaddr.in,
-    in6: posix.sockaddr.in6,
-};
-
-pub fn addressToPosix(a: *const net.IpAddress, storage: *PosixAddress) posix.socklen_t {
-    return switch (a.*) {
-        .ip4 => |ip4| {
-            storage.in = address4ToPosix(ip4);
-            return @sizeOf(posix.sockaddr.in);
-        },
-        .ip6 => |*ip6| {
-            storage.in6 = address6ToPosix(ip6);
-            return @sizeOf(posix.sockaddr.in6);
-        },
-    };
-}
-
-fn address4ToPosix(a: net.Ip4Address) posix.sockaddr.in {
-    return .{
-        .port = std.mem.nativeToBig(u16, a.port),
-        .addr = @bitCast(a.bytes),
-    };
-}
-
-fn address6ToPosix(a: *const net.Ip6Address) posix.sockaddr.in6 {
-    return .{
-        .port = std.mem.nativeToBig(u16, a.port),
-        .flowinfo = a.flow,
-        .addr = a.bytes,
-        .scope_id = a.interface.index,
-    };
-}
-
-pub const SocketError = error{
-    AccessDenied,
-    AddressFamilyNotSupported,
-    ProcessFdQuotaExceeded,
-    ProtocolNotSupported,
-    SocketTypeNotSupported,
-    SystemFdQuotaExceeded,
-    SystemResources,
-} || posix.UnexpectedError;
-
-pub fn socket(domain: u32, socket_type: u32, protocol: u32) SocketError!posix.socket_t {
-    const have_sock_flags = !builtin.target.os.tag.isDarwin() and builtin.target.os.tag != .haiku;
-    const filtered_sock_type = if (have_sock_flags)
-        socket_type
-    else
-        socket_type & ~@as(u32, posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC);
-
-    const rc = system.socket(domain, filtered_sock_type, protocol);
-    switch (posix.errno(rc)) {
-        .SUCCESS => {
-            const fd: posix.socket_t = @intCast(rc);
-            errdefer close(fd);
-            if (!have_sock_flags) try setSockFlags(fd, socket_type);
-            return fd;
-        },
-        .ACCES => return error.AccessDenied,
-        .AFNOSUPPORT => return error.AddressFamilyNotSupported,
-        .INVAL => return error.ProtocolNotSupported,
-        .MFILE => return error.ProcessFdQuotaExceeded,
-        .NFILE => return error.SystemFdQuotaExceeded,
-        .NOBUFS, .NOMEM => return error.SystemResources,
-        .PROTONOSUPPORT => return error.ProtocolNotSupported,
-        .PROTOTYPE => return error.SocketTypeNotSupported,
-        else => |err| return posix.unexpectedErrno(err),
-    }
-}
-
-fn setSockFlags(sock: posix.socket_t, flags: u32) !void {
-    if ((flags & posix.SOCK.CLOEXEC) != 0) try setCloexec(sock);
-    if ((flags & posix.SOCK.NONBLOCK) != 0) {
-        const current = try getStatusFlags(sock);
-        try setStatusFlags(sock, current | @as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
-    }
-}
-
-pub fn setCloexec(fd: posix.fd_t) !void {
-    while (true) switch (posix.errno(system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC)))) {
-        .SUCCESS => return,
-        .INTR => continue,
-        else => |err| return posix.unexpectedErrno(err),
-    };
-}
-
-fn getStatusFlags(fd: posix.fd_t) !u32 {
-    while (true) {
-        const rc = system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
-        switch (posix.errno(rc)) {
-            .SUCCESS => return @intCast(rc),
-            .INTR => continue,
-            else => |err| return posix.unexpectedErrno(err),
-        }
-    }
-}
-
-fn setStatusFlags(fd: posix.fd_t, flags: u32) !void {
-    while (true) switch (posix.errno(system.fcntl(fd, posix.F.SETFL, flags))) {
-        .SUCCESS => return,
-        .INTR => continue,
-        else => |err| return posix.unexpectedErrno(err),
-    };
-}
-
-pub fn close(fd: posix.fd_t) void {
-    switch (posix.errno(system.close(fd))) {
-        .SUCCESS, .INTR => {},
-        .BADF => unreachable,
-        else => unreachable,
-    }
-}
-
-pub const ListenError = error{
-    AddressInUse,
-    FileDescriptorNotASocket,
-    OperationNotSupported,
-    SocketNotBound,
-    SystemResources,
-} || posix.UnexpectedError;
-
-pub fn listen(sock: posix.socket_t, backlog: u31) ListenError!void {
-    switch (posix.errno(system.listen(sock, backlog))) {
-        .SUCCESS => return,
-        .ADDRINUSE => return error.AddressInUse,
-        .INVAL => return error.SocketNotBound,
-        .MFILE, .NFILE, .NOBUFS, .NOMEM => return error.SystemResources,
-        .NOTSOCK => return error.FileDescriptorNotASocket,
-        .OPNOTSUPP => return error.OperationNotSupported,
-        .BADF => unreachable,
-        else => |err| return posix.unexpectedErrno(err),
-    }
-}
-
-pub const BindError = error{
-    AccessDenied,
-    AddressFamilyNotSupported,
-    AddressInUse,
-    AddressNotAvailable,
-    AlreadyBound,
-    FileNotFound,
-    NameTooLong,
-    NotDir,
-    ReadOnlyFileSystem,
-    SymLinkLoop,
-    SystemResources,
-} || posix.UnexpectedError;
-
-pub fn bind(sock: posix.socket_t, addr: *const posix.sockaddr, len: posix.socklen_t) BindError!void {
-    switch (posix.errno(system.bind(sock, addr, len))) {
-        .SUCCESS => return,
-        .ACCES, .PERM => return error.AccessDenied,
-        .ADDRINUSE => return error.AddressInUse,
-        .AFNOSUPPORT => return error.AddressFamilyNotSupported,
-        .ADDRNOTAVAIL => return error.AddressNotAvailable,
-        .INVAL => return error.AlreadyBound,
-        .LOOP => return error.SymLinkLoop,
-        .NAMETOOLONG => return error.NameTooLong,
-        .NOENT => return error.FileNotFound,
-        .NOMEM => return error.SystemResources,
-        .NOTDIR => return error.NotDir,
-        .ROFS => return error.ReadOnlyFileSystem,
-        .BADF, .FAULT, .NOTSOCK => unreachable,
-        else => |err| return posix.unexpectedErrno(err),
-    }
-}
-
 const Timer = struct {
     next: posix.timespec,
     completion: *Completion,
@@ -1152,50 +829,6 @@ const Timer = struct {
         ) catch return max;
         return std.math.add(u64, s_ns, @as(u64, @intCast(ts.nsec))) catch
             return max;
-    }
-};
-
-pub const mach = struct {
-    const mach_port_flavor_t = c_int;
-
-    extern "c" fn mach_port_set_attributes(
-        task: system.ipc_space_t,
-        name: system.mach_port_name_t,
-        flavor: mach_port_flavor_t,
-        info: *anyopaque,
-        count: system.mach_msg_type_number_t,
-    ) posix.system.kern_return_t;
-
-    extern "c" fn mach_port_destroy(
-        task: posix.system.ipc_space_t,
-        name: posix.system.mach_port_name_t,
-    ) posix.system.kern_return_t;
-
-    pub fn drain(port: posix.system.mach_port_name_t) void {
-        var message: struct {
-            header: system.mach_msg_header_t,
-        } = undefined;
-
-        while (true) {
-            switch (system.mach_msg(
-                &message.header,
-                .{ .RCV = .{ .TIMEOUT = true } },
-                0,
-                @sizeOf(@TypeOf(message)),
-                port,
-                system.MACH.MSG.TIMEOUT_NONE,
-                system.MACH.PORT.NULL,
-            )) {
-                .RCV_TIMED_OUT => return,
-                .SUCCESS => {},
-                .RCV_TOO_LARGE => {},
-                .RCV_INVALID_NAME => return,
-                else => |err| {
-                    log.warn("mach msg drain err, may duplicate async wakeups err={}", .{err});
-                    return;
-                },
-            }
-        }
     }
 };
 
@@ -1230,7 +863,7 @@ const Wakeup = struct {
                 self.buffer.len,
             },
         }};
-        const n = try kevent(
+        const n = try posix.kevent(
             loop.kq,
             &events,
             events[0..0],
@@ -1736,14 +1369,14 @@ test "TCP accept/connect/send/recv/close" {
 
     const address = try net.IpAddress.parseIp4("127.0.0.1", 3131);
     const kernel_backlog = 1;
-    const ln = try socket(posixAddressFamily(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
-    errdefer close(ln);
+    const ln = try posix.socket(posix.posixAddressFamily(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
+    errdefer posix.close(ln);
 
     try posix.setsockopt(ln, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
-    var storage: PosixAddress = undefined;
-    const addr_len = addressToPosix(&address, &storage);
-    try bind(ln, &storage.any, addr_len);
-    try listen(ln, kernel_backlog);
+    var storage: posix.PosixAddress = undefined;
+    const addr_len = posix.addressToPosix(&address, &storage);
+    try posix.bind(ln, &storage.any, addr_len);
+    try posix.listen(ln, kernel_backlog);
 
     var server: ServerConnection = .{
         .completion = .noop,
@@ -1767,8 +1400,8 @@ test "TCP accept/connect/send/recv/close" {
     loop.submit(&server.completion);
 
     var client: ClientConnection = .{
-        .socket = try socket(
-            posixAddressFamily(&address),
+        .socket = try posix.socket(
+            posix.posixAddressFamily(&address),
             posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
             0,
         ),
@@ -1777,12 +1410,16 @@ test "TCP accept/connect/send/recv/close" {
         .shutdown = false,
         .closed = false,
     };
-    errdefer close(client.socket);
+    errdefer posix.close(client.socket);
 
     client.completion.set(
         ClientConnection.connectCallback,
         .connect,
-        .{ .socket = client.socket, .addr = address },
+        .{
+            .socket = client.socket,
+            .addr = storage.any,
+            .addr_len = addr_len,
+        },
     );
 
     loop.submit(&client.completion);
@@ -1805,7 +1442,7 @@ test "TCP accept/connect/send/recv/close" {
     server.completion.set(
         ServerConnection.receivCallback,
         .recv,
-        .{ .fd = server.socket, .buffer = .{ .slice = &server.buffer } },
+        .{ .socket = server.socket, .buffer = .{ .slice = &server.buffer } },
     );
     loop.submit(&server.completion);
 
@@ -1825,7 +1462,7 @@ test "TCP accept/connect/send/recv/close" {
     server.completion.set(
         ServerConnection.receivCallback,
         .recv,
-        .{ .fd = server.socket, .buffer = .{ .slice = &server.buffer } },
+        .{ .socket = server.socket, .buffer = .{ .slice = &server.buffer } },
     );
     loop.submit(&server.completion);
 
