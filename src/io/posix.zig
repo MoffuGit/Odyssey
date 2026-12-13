@@ -2,13 +2,13 @@ const std = @import("std");
 const posix = std.posix;
 pub const system = posix.system;
 pub const fd_t = posix.fd_t;
-pub const socket_t = posix.socket_t;
 pub const timespec = posix.timespec;
 pub const CLOCK = std.c.CLOCK;
 pub const UnexpectedError = posix.UnexpectedError;
 pub const sockaddr = posix.sockaddr;
 pub const socklen_t = posix.socklen_t;
 pub const errno = posix.errno;
+pub const IPPROTO = posix.IPPROTO;
 pub const SHUT = posix.SHUT;
 pub const SOL = posix.SOL;
 pub const SO = posix.SO;
@@ -17,6 +17,7 @@ pub const E = posix.E;
 pub const unexpectedErrno = posix.unexpectedErrno;
 pub const setsockopt = posix.setsockopt;
 const MachErr = UnexpectedError;
+pub const Kevent = std.c.kevent64_s;
 const builtin = @import("builtin");
 
 const net = @import("net.zig");
@@ -197,7 +198,7 @@ pub fn read(fd: fd_t, buffer: []u8) ReadError!usize {
     }
 }
 
-pub fn connect(fd: socket_t, addr: *const posix.sockaddr, addr_len: posix.socklen_t) ConnectError!void {
+pub fn connect(fd: fd_t, addr: *const posix.sockaddr, addr_len: posix.socklen_t) ConnectError!void {
     while (true) {
         const res: ConnectError!void = switch (posix.errno(system.connect(fd, addr, addr_len))) {
             .SUCCESS => {},
@@ -222,7 +223,7 @@ pub fn connect(fd: socket_t, addr: *const posix.sockaddr, addr_len: posix.sockle
     }
 }
 
-pub fn shutdown(fd: socket_t, how: c_int) ShutdownError!void {
+pub fn shutdown(fd: fd_t, how: c_int) ShutdownError!void {
     return switch (posix.errno(posix.system.shutdown(fd, how))) {
         .SUCCESS => {},
         else => |err| posix.unexpectedErrno(err),
@@ -237,13 +238,13 @@ pub fn close(fd: fd_t) void {
     }
 }
 
-pub fn accept(fd: fd_t, noalias addr: ?*sockaddr, noalias addr_len: ?*socklen_t, flags: u64) AcceptError!socket_t {
+pub fn accept(fd: fd_t, noalias addr: ?*sockaddr, noalias addr_len: ?*socklen_t, flags: u64) AcceptError!fd_t {
     while (true) {
         const rc = system.accept(fd, addr, addr_len);
 
-        const res: AcceptError!socket_t = switch (posix.errno(rc)) {
+        const res: AcceptError!fd_t = switch (posix.errno(rc)) {
             .SUCCESS => bkl: {
-                const sock: socket_t = @intCast(rc);
+                const sock: fd_t = @intCast(rc);
 
                 if (flags & posix.SOCK.CLOEXEC != 0) {
                     setCloexec(sock) catch |err| break :bkl err;
@@ -278,7 +279,7 @@ pub fn errnoBug(err: posix.E) error{Unexpected} {
     return error.Unexpected;
 }
 
-pub fn send(fd: socket_t, buffer: []const u8) SendError!usize {
+pub fn send(fd: fd_t, buffer: []const u8) SendError!usize {
     while (true) {
         const rc = system.sendto(fd, buffer.ptr, buffer.len, 0, null, 0);
         const res: SendError!usize = switch (posix.errno(rc)) {
@@ -294,7 +295,7 @@ pub fn send(fd: socket_t, buffer: []const u8) SendError!usize {
     }
 }
 
-pub fn recv(fd: socket_t, buffer: []u8) RecvError!usize {
+pub fn recv(fd: fd_t, buffer: []u8) RecvError!usize {
     while (true) {
         const rc = system.recvfrom(fd, buffer.ptr, buffer.len, 0, null, null);
         const res: RecvError!usize = switch (posix.errno(rc)) {
@@ -489,8 +490,6 @@ pub fn kqueue() UnexpectedError!fd_t {
 
     return kq;
 }
-
-pub const Kevent = std.c.kevent64_s;
 
 pub fn kevent(
     kq: posix.fd_t,

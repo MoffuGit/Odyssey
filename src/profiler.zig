@@ -18,8 +18,11 @@ pub const enabled: bool = @import("profiler_options").profile;
 
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
+const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
 const io = @import("io.zig");
+const net = io.net;
+const posix = io.posix;
 const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);
@@ -29,11 +32,18 @@ pub var profiler: Profiler = undefined;
 const Profiler = struct {
     arena: heap.ArenaAllocator,
     future: Io.Future(void),
-    file: Io.File,
-    writer: Io.File.Writer,
-    buffer: [1024]u8,
 
+    accept_fd: posix.fd_t,
+    accept_c: io.Completion,
     timer_c: io.Completion,
+
+    connections: SinglyLinkedList(Connection),
+
+    client_fd: posix.fd_t,
+    connected: bool,
+    connect_c: io.Completion,
+    client_send_c: io.Completion,
+    send_buffer: [1024]u8,
 
     stop: io.Waker,
     stop_c: io.Completion,
@@ -46,24 +56,40 @@ pub fn init() !void {
     if (!enabled) return;
 
     profiler = .{
-        .writer = undefined,
-        .buffer = undefined,
+        .client_send_c = .noop,
+        .send_buffer = undefined,
+        .connect_c = .noop,
+        .accept_c = .noop,
         .arena = .init(global.gpa),
         .stop = .noop,
         .stop_c = .noop,
         .timer_c = .noop,
         .future = undefined,
-        .file = undefined,
         .next_id = .init(0),
         .threads = .init(null),
+        .accept_fd = undefined,
+        .connections = .empty,
+        .client_fd = undefined,
+        .connected = false,
     };
 
     errdefer profiler.arena.deinit();
 
-    profiler.file = try Io.Dir.createFile(.cwd(), global.io, "test/profile", .{});
-    errdefer profiler.file.close(global.io);
+    const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
+    const fd = try io.tcp(addr);
+    errdefer posix.close(fd);
 
-    profiler.writer = profiler.file.writer(global.io, &profiler.buffer);
+    try io.listen(fd, addr);
+
+    profiler.accept_fd = fd;
+
+    profiler.client_fd = try posix.socket(
+        posix.posixAddressFamily(&addr),
+        posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
+        posix.IPPROTO.TCP,
+    );
+
+    errdefer posix.close(profiler.client_fd);
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -84,9 +110,10 @@ pub fn deinit() void {
 
     profiler.stop.wake() catch {};
     profiler.future.await(global.io);
-    profiler.file.close(global.io);
     profiler.stop.deinit();
     profiler.arena.deinit();
+    posix.close(profiler.client_fd);
+    posix.close(profiler.accept_fd);
     profiler = undefined;
 }
 
@@ -108,6 +135,11 @@ fn __run(
 
     io.select(&loop);
 
+    io.accept(&profiler.accept_c, acceptCallback, profiler.accept_fd);
+
+    const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
+    io.connect(&profiler.connect_c, connectCallback, profiler.client_fd, addr);
+
     profiler.stop = try io.await(&profiler.stop_c, stopCallback);
 
     io.timer(&profiler.timer_c, tickCallback, 16);
@@ -117,6 +149,53 @@ fn __run(
     io.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
     };
+}
+
+fn acceptCallback(_: *io.Completion, res: anyerror!i32) bool {
+    accept(res catch unreachable) catch |err| log.err("{}", .{err});
+    return false;
+}
+
+fn connectCallback(_: *io.Completion, res: anyerror!void) bool {
+    res catch unreachable;
+    profiler.connected = true;
+    log.debug("client connected", .{});
+    return false;
+}
+
+fn accept(fd: i32) !void {
+    const arena = profiler.arena.allocator();
+    const connection = try arena.create(Connection);
+    connection.* = .{
+        .recv_c = .noop,
+        .send_c = .noop,
+        .fd = fd,
+        .recv_buffer = undefined,
+    };
+    profiler.connections.append(connection);
+
+    log.debug("server accepts", .{});
+
+    io.recv(&connection.recv_c, recvCallback, fd, &connection.recv_buffer);
+}
+
+pub fn recvCallback(c: *io.Completion, res: io.RecvError!usize) bool {
+    const connection: *Connection = @fieldParentPtr("recv_c", c);
+
+    const n = res catch |err| switch (err) {
+        error.WouldBlock => return true,
+        else => {
+            log.err("server recv err={}", .{err});
+            return false;
+        },
+    };
+
+    // The peer closed the connection.
+    if (n == 0) return false;
+
+    // TCP is a byte stream: several sends can arrive in one recv.
+    log.debug("server recv: {any}", .{connection.recv_buffer[0..n]});
+    return true;
 }
 
 fn stopCallback(_: *io.Completion, res: anyerror!void) bool {
@@ -133,17 +212,32 @@ fn tickCallback(_: *io.Completion, _: anyerror!void) bool {
     return true;
 }
 
+var acc: u8 = 0;
 fn __tick() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
     var curr = profiler.threads.load(.monotonic);
 
+    if (profiler.connected and profiler.client_send_c.state == .idle) {
+        profiler.send_buffer[0] = acc;
+        io.send(&profiler.client_send_c, sendCallback, profiler.client_fd, profiler.send_buffer[0..1]);
+        log.debug("sended: {}", .{acc});
+        acc +%= 1;
+    }
+
     while (curr) |t| : (curr = t.next) {
         const buffer = t.queue.pop(t_arena, global.io) catch continue;
+        _ = buffer;
 
-        try profiler.writer.interface.writeAll(buffer);
+        // try profiler.writer.interface.writeAll(buffer);
     }
+}
+
+fn sendCallback(c: *io.Completion, r: anyerror!usize) bool {
+    _ = r catch unreachable;
+    _ = c;
+    return false;
 }
 
 fn pushZone(event: Event, scope: []const u8) void {
@@ -266,4 +360,12 @@ const Thread = struct {
     queue: queue.Spsc(u8),
 
     threadlocal var local: ?*Thread = null;
+};
+
+const Connection = struct {
+    next: ?*Connection = null,
+    fd: posix.fd_t,
+    recv_c: io.Completion,
+    recv_buffer: [1024]u8,
+    send_c: io.Completion,
 };

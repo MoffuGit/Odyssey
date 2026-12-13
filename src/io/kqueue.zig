@@ -419,30 +419,30 @@ pub const Read = struct {
 };
 
 pub const Accept = struct {
-    socket: posix.socket_t,
+    socket: posix.fd_t,
     addr: posix.sockaddr,
     addr_size: posix.socklen_t,
     flags: u32,
 };
 
 pub const Receive = struct {
-    socket: posix.socket_t,
+    socket: posix.fd_t,
     buffer: ReadBuffer,
 };
 
 pub const Connect = struct {
-    socket: posix.socket_t,
+    socket: posix.fd_t,
     addr: posix.sockaddr,
     addr_len: posix.socklen_t,
 };
 
 const Send = struct {
-    fd: posix.fd_t,
+    socket: posix.fd_t,
     buffer: WriteBuffer,
 };
 
 const Shutdown = struct {
-    socket: posix.socket_t,
+    socket: posix.fd_t,
     how: enum { recv, send, both } = .both,
 };
 
@@ -457,7 +457,7 @@ pub const Operation = union(OperationType) {
     send: Send,
     recv: Receive,
     shutdown: Shutdown,
-    close: posix.socket_t,
+    close: posix.fd_t,
 };
 
 const OperationType = enum {
@@ -476,7 +476,7 @@ const OperationType = enum {
 
 pub const Canceled = error{Canceled};
 
-const ReadError = error{
+pub const ReadError = error{
     AccessDenied,
     InputOutput,
     IsDir,
@@ -585,7 +585,7 @@ pub const Result = union(OperationType) {
     machport: Canceled!void,
     timer: Canceled!void,
     read: ReadError!usize,
-    accept: AcceptError!posix.socket_t,
+    accept: AcceptError!posix.fd_t,
     connect: ConnectError!void,
     send: SendError!usize,
     recv: RecvError!usize,
@@ -653,7 +653,7 @@ pub const Completion = struct {
                 .ext = .{ 0, 0 },
             },
             .send => |v| event.* = .{
-                .ident = @intCast(v.fd),
+                .ident = @intCast(v.socket),
                 .filter = std.c.EVFILT.WRITE,
                 .flags = std.c.EV.ADD | std.c.EV.ENABLE | posix.system.EV.ONESHOT,
                 .fflags = 0,
@@ -672,7 +672,7 @@ pub const Completion = struct {
             },
             .recv => |v| event.* = .{
                 .ident = @intCast(v.socket),
-                .filter = std.c.EVFILT.WRITE,
+                .filter = std.c.EVFILT.READ,
                 .flags = std.c.EV.ADD | std.c.EV.ENABLE | posix.system.EV.ONESHOT,
                 .fflags = 0,
                 .data = 0,
@@ -740,7 +740,7 @@ pub const Completion = struct {
                     .array => |*array| array[0..array.len],
                 };
 
-                self.result = .{ .send = posix.send(data.fd, buffer) };
+                self.result = .{ .send = posix.send(data.socket, buffer) };
             },
             .recv => |*data| {
                 const buffer = switch (data.buffer) {
@@ -1305,10 +1305,10 @@ test "TCP accept/connect/send/recv/close" {
         buffer: [128]u8,
         len: usize,
         completion: Completion,
-        socket: posix.socket_t,
+        socket: posix.fd_t,
         closed: bool,
 
-        pub fn acceptCallback(completion: *Completion, res: AcceptError!posix.socket_t) bool {
+        pub fn acceptCallback(completion: *Completion, res: AcceptError!posix.fd_t) bool {
             const server_conn: *@This() = @fieldParentPtr("completion", completion);
             server_conn.socket = res catch unreachable;
             return false;
@@ -1329,7 +1329,7 @@ test "TCP accept/connect/send/recv/close" {
 
     const ClientConnection = struct {
         completion: Completion,
-        socket: posix.socket_t,
+        socket: posix.fd_t,
         connected: bool,
         shutdown: bool,
         closed: bool,
@@ -1430,7 +1430,7 @@ test "TCP accept/connect/send/recv/close" {
         ClientConnection.sendCallback,
         .send,
         .{
-            .fd = client.socket,
+            .socket = client.socket,
             .buffer = .{ .slice = &[_]u8{ 1, 1, 2, 3, 5, 8, 13 } },
         },
     );
