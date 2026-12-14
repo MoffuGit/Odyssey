@@ -63,7 +63,7 @@ pub fn init() !void {
 
     try scanner.worktrees.init(64, .{}, arena);
 
-    scanner.waker = try io.await(&scanner.waker_c, wakeupCallback);
+    scanner.waker = try io.await(&scanner.waker_c, __wakeup);
 }
 
 pub fn deinit() void {
@@ -175,7 +175,7 @@ fn taskCallback(s_task: *scheduler.Task) void {
     }
 }
 
-fn wakeupCallback(_: *io.Completion, res: anyerror!void) bool {
+fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     const chunks = scanner.chunks.threadSafeAllocator();

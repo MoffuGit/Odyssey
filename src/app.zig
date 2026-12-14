@@ -56,10 +56,10 @@ pub fn init() !void {
     const inter = try font.fromBytes(embedded.geist_mono, 0);
     app.collection = try font.addCollection(&.{inter});
 
-    try app.display.init(displayCallback);
+    try app.display.init(__display);
     errdefer app.display.deinit();
 
-    win.setEventCallback(.window_resized, windowResize);
+    win.setEventCallback(.window_resized, __windowResize);
 }
 
 pub fn deinit() void {
@@ -76,7 +76,7 @@ pub fn run() !void {
     try io.run(.until_done);
 }
 
-pub fn displayCallback() bool {
+pub fn __display() bool {
     display() catch |err| log.err("frame err={}", .{err});
 
     return true;
@@ -137,7 +137,7 @@ pub fn display() !void {
     try render();
 }
 
-fn windowResize(event: win.Event) void {
+fn __windowResize(event: win.Event) void {
     const window = event.win;
     const state: *WindowState = @ptrCast(@alignCast(window.userdata()));
 

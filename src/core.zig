@@ -20,6 +20,7 @@ const io = @import("io.zig");
 const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
+const profiler = @import("profiler//server.zig");
 
 const log = std.log.scoped(.core);
 
@@ -85,7 +86,7 @@ pub fn init() !void {
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
 
-    var future = try global.io.concurrent(run, .{ &started, &result });
+    var future = try global.io.concurrent(__run, .{ &started, &result });
     started.waitUncancelable(global.io);
 
     result catch |err| {
@@ -108,15 +109,15 @@ pub fn deinit() void {
     core = undefined;
 }
 
-fn run(started: *Io.Event, result: *anyerror!void) void {
-    __run(started) catch |err| {
+fn __run(started: *Io.Event, result: *anyerror!void) void {
+    run(started) catch |err| {
         result.* = err;
         started.set(global.io);
         return;
     };
 }
 
-fn __run(
+fn run(
     started: *Io.Event,
 ) !void {
     var loop: io.Loop = undefined;
@@ -125,11 +126,14 @@ fn __run(
 
     io.select(&loop);
 
+    try profiler.init();
+    defer profiler.deinit();
+
     try scanner.init();
     defer scanner.deinit();
 
-    core.wakeup = try io.await(&core.wakeup_c, wakeupCallback);
-    core.stop = try io.await(&core.stop_c, stopCallback);
+    core.wakeup = try io.await(&core.wakeup_c, __wakeup);
+    core.stop = try io.await(&core.stop_c, __stop);
 
     started.set(global.io);
 
@@ -138,7 +142,7 @@ fn __run(
     };
 }
 
-fn stopCallback(_: *io.Completion, res: anyerror!void) bool {
+fn __stop(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     scanner.stop();
@@ -148,7 +152,7 @@ fn stopCallback(_: *io.Completion, res: anyerror!void) bool {
     return false;
 }
 
-fn wakeupCallback(_: *io.Completion, res: anyerror!void) bool {
+fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     processMessages() catch |err| log.err("Err={}", .{err});

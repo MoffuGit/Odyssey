@@ -34,9 +34,6 @@ pub fn main(init: std.process.Init) !void {
 
     io.select(&loop);
 
-    try prof.init();
-    defer prof.deinit();
-
     try core.init();
     defer core.deinit();
 
@@ -54,6 +51,9 @@ pub fn main(init: std.process.Init) !void {
 
     try config.init();
     defer config.deinit();
+
+    try prof.init();
+    defer prof.deinit();
 
     try app.init();
     defer app.deinit();

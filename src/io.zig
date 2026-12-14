@@ -8,6 +8,7 @@ pub const Loop = io.Loop;
 pub const Completion = io.Completion;
 pub const Waker = io.Waker;
 pub const RecvError = io.RecvError;
+pub const SendError = io.SendError;
 pub const net = @import("io/net.zig");
 pub const posix = @import("io/posix.zig");
 
