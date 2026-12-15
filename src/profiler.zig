@@ -195,11 +195,11 @@ fn tick() !void {
     var curr = start;
 
     while (true) {
-        const next = curr.next;
+        _ = curr.queue.pop(profiler.load.allocator(), global.io) catch |err| {
+            if (err == error.OutOfMemory) break;
+        };
 
-        _ = curr.queue.pop(profiler.load.allocator(), global.io) catch {};
-
-        if (next) |n| {
+        if (curr.next) |n| {
             curr = n;
         } else {
             curr = head;
