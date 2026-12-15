@@ -12,6 +12,7 @@ const ChunkAllocator = @import("chunk_allocator.zig");
 const constants = @import("constants.zig");
 const max_path_len = constants.max_path_len;
 const simd_chunk_bytes = constants.simd_chunk_bytes;
+const scanner_update_interval = constants.scanner_update_interval;
 const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
@@ -24,8 +25,6 @@ const Walker = @import("scanner/darwin.zig");
 const gitignore = @import("scanner/gitignore.zig");
 const GitIgnore = gitignore.GitIgnore;
 const scheduler = @import("scheduler.zig");
-
-const UPDATE_INTERVAL_IN_MS = if (builtin.mode == .debug) 2000 else 100;
 
 const log = std.log.scoped(.scanner);
 
@@ -141,7 +140,7 @@ fn finishTask(task: *Task) void {
         const now = Timestamp.now(global.io, .real).toMilliseconds();
         const last = scanner.last_update.load(.acquire);
 
-        if (now - last < UPDATE_INTERVAL_IN_MS) return;
+        if (now - last < scanner_update_interval) return;
         if (scanner.last_update.cmpxchgStrong(last, now, .acq_rel, .monotonic) != null) return;
     }
 

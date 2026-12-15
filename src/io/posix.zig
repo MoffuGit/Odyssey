@@ -284,11 +284,26 @@ pub fn send(fd: fd_t, buffer: []const u8) SendError!usize {
         const rc = system.sendto(fd, buffer.ptr, buffer.len, 0, null, 0);
         const res: SendError!usize = switch (posix.errno(rc)) {
             .SUCCESS => @intCast(rc),
+            .ACCES => return error.AccessDenied,
+            .AGAIN => return error.WouldBlock,
+            .CONNREFUSED => return error.ConnectionRefused,
+            .CONNRESET => return error.ConnectionResetByPeer,
             .INTR => continue,
-
-            .ACCES => error.AccessDenied,
+            .INVAL => return error.UnreachableAddress,
+            .MSGSIZE => return error.MessageTooBig,
+            .NOBUFS, .NOMEM => return error.SystemResources,
+            .PIPE => return error.BrokenPipe,
+            .AFNOSUPPORT => return error.AddressFamilyNotSupported,
+            .LOOP => return error.SymLinkLoop,
+            .NAMETOOLONG => return error.NameTooLong,
+            .NOENT => return error.FileNotFound,
+            .NOTDIR => return error.NotDir,
+            .HOSTUNREACH, .NETUNREACH => return error.NetworkUnreachable,
+            .NOTCONN => return error.SocketNotConnected,
+            .NETDOWN => return error.NetworkSubsystemFailed,
+            .ADDRNOTAVAIL => return error.AddressNotAvailable,
             .BADF, .DESTADDRREQ, .FAULT, .ISCONN, .NOTSOCK, .OPNOTSUPP => unreachable,
-            else => |err| posix.unexpectedErrno(err),
+            else => |err| return posix.unexpectedErrno(err),
         };
 
         return res;

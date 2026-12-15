@@ -15,6 +15,10 @@ const SourceLocation = std.lang.SourceLocation;
 
 pub const enabled: bool = @import("profiler_options").profile;
 
+const constants = @import("constants.zig");
+const profiler_message_size_max = constants.profiler_message_size_max;
+const backoff_min_ms = constants.profiler_connect_backoff_min_ms;
+const backoff_max_ms = constants.profiler_connect_backoff_max_ms;
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
@@ -27,10 +31,9 @@ const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);
 
-const send_buffer_size = 64 * 1024;
 const buffer_count = 2;
 
-pub var profiler: Profiler = undefined;
+pub var profiler: if (enabled) Profiler else struct {} = undefined;
 
 const Profiler = struct {
     arena: heap.ArenaAllocator,
@@ -41,8 +44,11 @@ const Profiler = struct {
     timer_c: io.Completion,
     client_c: io.Completion,
 
+    addr: net.IpAddress,
     fd: posix.fd_t,
     connected: bool,
+    backoff_ms: u64,
+    inflight: []const u8,
 
     buffers: [buffer_count][]u8,
     tick: u64,
@@ -53,10 +59,9 @@ const Profiler = struct {
     threads: atomic.Value(?*Thread),
 
     next_id: atomic.Value(u64),
-    next_msg_id: atomic.Value(u64),
 };
 
-pub fn init() !void {
+pub fn init(addr: net.IpAddress) !void {
     if (!enabled) return;
 
     profiler = .{
@@ -72,27 +77,23 @@ pub fn init() !void {
         .future = undefined,
         .next_id = .init(0),
         .threads = .init(null),
+        .addr = addr,
         .fd = undefined,
         .connected = false,
-        .next_msg_id = .init(0),
+        .backoff_ms = backoff_min_ms,
+        .inflight = &.{},
     };
 
     const arena = profiler.arena.allocator();
     errdefer profiler.arena.deinit();
 
     for (0..2) |idx| {
-        profiler.buffers[idx] = try arena.alloc(u8, send_buffer_size);
+        profiler.buffers[idx] = try arena.alloc(u8, profiler_message_size_max);
     }
 
-    profiler.load = .init(profiler.buffers[profiler.tick][common.header_size..]);
+    profiler.load = .init(loadBuffer()[common.header_size..]);
 
-    const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
-
-    profiler.fd = try posix.socket(
-        posix.posixAddressFamily(&addr),
-        posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
-        posix.IPPROTO.TCP,
-    );
+    profiler.fd = try clientSocket();
 
     errdefer posix.close(profiler.fd);
 
@@ -139,8 +140,7 @@ fn __run(
 
     io.select(&loop);
 
-    const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
-    io.connect(&profiler.client_c, __connect, profiler.fd, addr);
+    io.connect(&profiler.client_c, __connect, profiler.fd, profiler.addr);
 
     profiler.stop = try io.await(&profiler.stop_c, __stop);
 
@@ -155,22 +155,47 @@ fn __run(
 
 fn __connect(_: *io.Completion, res: io.ConnectError!void) bool {
     res catch {
-        posix.close(profiler.fd);
-
-        const addr = net.IpAddress.parseIp4("127.0.0.1", 3131) catch unreachable;
-
-        profiler.fd = posix.socket(
-            posix.posixAddressFamily(&addr),
-            posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
-            posix.IPPROTO.TCP,
-        ) catch unreachable;
-
-        io.connect(&profiler.client_c, __connect, profiler.fd, addr);
-
+        reconnect();
         return false;
     };
 
     profiler.connected = true;
+
+    if (profiler.inflight.len > 0) {
+        io.send(&profiler.client_c, __send, profiler.fd, profiler.inflight);
+    }
+
+    return false;
+}
+
+fn reconnect() void {
+    profiler.connected = false;
+
+    posix.close(profiler.fd);
+    profiler.fd = clientSocket() catch unreachable;
+
+    io.timer(&profiler.client_c, __retryConnect, profiler.backoff_ms);
+    profiler.backoff_ms = @min(profiler.backoff_ms * 2, backoff_max_ms);
+}
+
+fn clientSocket() !posix.fd_t {
+    const fd = try posix.socket(
+        posix.posixAddressFamily(&profiler.addr),
+        posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
+        posix.IPPROTO.TCP,
+    );
+    errdefer posix.close(fd);
+
+    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, &std.mem.toBytes(@as(c_int, 1)));
+
+    return fd;
+}
+
+fn __retryConnect(_: *io.Completion, res: anyerror!void) bool {
+    res catch return false;
+
+    io.connect(&profiler.client_c, __connect, profiler.fd, profiler.addr);
+
     return false;
 }
 
@@ -214,17 +239,28 @@ fn tick() !void {
         profiler.client_c.state == .idle and
         profiler.load.end_index > 0)
     {
-        const loaded = profiler.load.buffer[0..profiler.load.end_index];
-        profiler.tick +%= 1;
-        profiler.load = .init(profiler.buffers[profiler.tick % buffer_count][common.header_size..]);
+        const buffer = loadBuffer();
+        const header: *common.Header = @ptrCast(@alignCast(buffer[0..common.header_size]));
+        header.payload_size = profiler.load.end_index;
 
-        io.send(&profiler.client_c, __send, profiler.fd, loaded);
+        profiler.inflight = buffer[0 .. header.payload_size + common.header_size];
+        io.send(&profiler.client_c, __send, profiler.fd, profiler.inflight);
+
+        profiler.tick +%= 1;
+        profiler.load = .init(loadBuffer()[common.header_size..]);
     }
+}
+
+fn loadBuffer() []u8 {
+    return profiler.buffers[profiler.tick % buffer_count];
 }
 
 fn __send(c: *io.Completion, r: io.SendError!usize) bool {
     const n = r catch |err| {
+        if (err == error.WouldBlock) return true;
+
         log.err("client send err={}", .{err});
+        reconnect();
         return false;
     };
 
@@ -235,6 +271,8 @@ fn __send(c: *io.Completion, r: io.SendError!usize) bool {
         return true;
     }
 
+    profiler.inflight = &.{};
+    profiler.backoff_ms = backoff_min_ms;
     return false;
 }
 
@@ -245,11 +283,13 @@ fn pushMsg(evt: common.Event) void {
     var writer: Io.Writer = .fixed(&buffer);
 
     serde.serialize(&writer, common.Message, .{
-        .id = profiler.next_msg_id.fetchAdd(1, .monotonic),
+        .id = t.next_msg_id,
         .thread_id = t.id,
         .timestamp = .now(global.io, .awake),
         .event = evt,
     }) catch unreachable;
+
+    t.next_msg_id += 1;
 
     if (!t.queue.tryPush(buffer[0..writer.end])) {
         log.warn("consider ticking faster or making the queue bigger", .{});
@@ -266,6 +306,7 @@ fn thread() *Thread {
     t.* = .{
         .id = id,
         .queue = queue.Spsc(u8).init(1024, arena) catch @panic("OOM"),
+        .next_msg_id = 0,
     };
 
     var head = profiler.threads.load(.monotonic);
@@ -286,14 +327,12 @@ fn thread() *Thread {
 }
 
 pub fn scoped(comptime scope: @EnumLiteral()) type {
-    return struct {
+    return if (enabled) struct {
         pub fn enter(
             source: SourceLocation,
             comptime format: []const u8,
             args: anytype,
         ) void {
-            if (!enabled) return;
-
             const t_arena = global.tarena();
             defer global.treset();
 
@@ -309,6 +348,44 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
                 .str = str,
             } });
         }
+
+        pub fn leave() void {
+            pushMsg(.leave_zone);
+        }
+
+        pub fn markFrame() void {
+            pushMsg(.mark_frame);
+        }
+
+        pub fn setThreadName(comptime format: []const u8, args: anytype) void {
+            const t_arena = global.tarena();
+            defer global.treset();
+
+            const required = std.fmt.count(format, args);
+            const buffer = t_arena.alloc(u8, required) catch @panic("OOM");
+            const str = mem.print(buffer, format, args) catch unreachable;
+
+            pushMsg(.{ .thread_name = str });
+        }
+    } else struct {
+        pub fn enter(
+            source: SourceLocation,
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            _ = source;
+            _ = format;
+            _ = args;
+        }
+
+        pub fn leave() void {}
+
+        pub fn markFrame() void {}
+
+        pub fn setThreadName(comptime format: []const u8, args: anytype) void {
+            _ = format;
+            _ = args;
+        }
     };
 }
 
@@ -316,28 +393,20 @@ pub const default_profile_scope = .default;
 pub const default = scoped(.default_profile_scope);
 
 pub const enter = default.enter;
+pub const leave = default.leave;
+pub const markFrame = default.markFrame;
+pub const setThreadName = default.setThreadName;
 
-pub fn leave() void {
-    if (!enabled) return;
-
-    pushMsg(.leave_zone);
-}
 //
 // pub fn msg() void {}
 //
-// pub fn setThreadName(str: "") void {
-//     setThreadNamef("{s}", .{str});
-// }
-// pub fn setThreadNamef(comptime format: []const u8, args: anytype) void {
-//     _ = format;
-//     _ = args;
-// }
 
 const Thread = struct {
     id: u64,
     next: ?*Thread = null,
     thread_name: ?[]const u8 = null,
     queue: queue.Spsc(u8),
+    next_msg_id: u64,
 
     threadlocal var local: ?*Thread = null;
 };

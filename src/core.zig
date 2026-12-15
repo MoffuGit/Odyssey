@@ -17,10 +17,11 @@ const HashTable = datastruct.HashTable;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
 const io = @import("io.zig");
+const net = io.net;
+const profiler = @import("profiler//server.zig");
 const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
-const profiler = @import("profiler//server.zig");
 
 const log = std.log.scoped(.core);
 
@@ -126,7 +127,7 @@ fn run(
 
     io.select(&loop);
 
-    try profiler.init();
+    profiler.init();
     defer profiler.deinit();
 
     try scanner.init();
@@ -177,6 +178,10 @@ fn processMessages() !void {
                 log.err("Open worktree path=\"{s}\" err={}", .{ data.abs_path, err });
             },
             .close_worktree => |key| scanner.close(key),
+            .start_profiler_server => |addr| profiler.start(addr) catch |err| {
+                log.err("Start profiler server err={}", .{err});
+            },
+            .stop_profiler_server => profiler.stop(),
         }
     }
 }
@@ -247,6 +252,8 @@ pub fn processEvents() !void {
 
                 try pushMsg(.{ .close_worktree = key });
             },
+            .start_profiler_server => |addr| try pushMsg(.{ .start_profiler_server = addr }),
+            .stop_profiler_server => try pushMsg(.stop_profiler_server),
         }
     }
 
@@ -336,6 +343,8 @@ pub const Message = union(enum) {
         abs_path: []const u8,
     },
     close_worktree: Key,
+    start_profiler_server: net.IpAddress,
+    stop_profiler_server,
 };
 
 const EntityNode = struct {
@@ -355,6 +364,8 @@ pub const Event = union(enum) {
 pub const Params = union(enum) {
     open_worktree: []const u8,
     close_worktree: Key,
+    start_profiler_server: net.IpAddress,
+    stop_profiler_server,
 };
 
 pub const Command = struct {

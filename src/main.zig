@@ -27,8 +27,12 @@ pub fn main(init: std.process.Init) !void {
     try global.init(init.gpa, init.io);
     defer global.deinit();
 
-    try prof.init();
+    const profiler_addr = try io.net.IpAddress.parseIp4("127.0.0.1", 3131);
+
+    try prof.init(profiler_addr);
     defer prof.deinit();
+
+    prof.setThreadName("main", .{});
 
     var loop: io.Loop = undefined;
 
@@ -39,6 +43,8 @@ pub fn main(init: std.process.Init) !void {
 
     try core.init();
     defer core.deinit();
+
+    try core.pushCmd(.{ .start_profiler_server = profiler_addr });
 
     try scheduler.init();
     defer scheduler.deinit();

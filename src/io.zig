@@ -72,6 +72,11 @@ pub fn timer(completion: *Completion, function: anytype, ms: u64) void {
     local.submit(completion);
 }
 
+pub fn cancel(completion: *Completion, function: anytype, target: *Completion) void {
+    completion.set(function, .cancel, target);
+    local.submit(completion);
+}
+
 pub fn accept(completion: *Completion, function: anytype, fd: posix.fd_t) void {
     completion.set(
         function,

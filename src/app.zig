@@ -19,11 +19,11 @@ const embedded = @import("embedded.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
 const io = @import("io.zig");
-const prof = @import("profiler.zig");
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
 
+const prof = @import("profiler.zig").scoped(.app);
 const log = std.log.scoped(.app);
 
 var app: App = undefined;
@@ -77,60 +77,69 @@ pub fn run() !void {
 }
 
 pub fn __display() bool {
+    prof.markFrame();
+
     display() catch |err| log.err("frame err={}", .{err});
 
     return true;
 }
 
 pub fn display() !void {
-    prof.enter(@src(), "enter frame", .{});
-    defer prof.leave();
-
     if (app.quit) io.stop();
 
-    win.poll();
+    {
+        prof.enter(@src(), "Poll windows events", .{});
+        defer prof.leave();
 
-    while (win.popEvent()) |evt| {
-        const window_state: *WindowState = @ptrCast(@alignCast(evt.win.userdata()));
-        view.select(&window_state.view);
+        win.poll();
 
-        switch (evt.data) {
-            .window_update => |update| {
-                if (update.type == .window_close) {
-                    try pushCmd(.{ .close_window = window_state.cfg_id });
-                }
-            },
-            .mouse_button => |data| {
-                try view.pushEvt(.{ .mouse_button = data });
-            },
-            .mouse_scroll => |data| {
-                try view.pushEvt(.{ .mouse_scroll = .{ data.x, data.y } });
-            },
-            else => {},
+        while (win.popEvent()) |evt| {
+            const window_state: *WindowState = @ptrCast(@alignCast(evt.win.userdata()));
+            view.select(&window_state.view);
+
+            switch (evt.data) {
+                .window_update => |update| {
+                    if (update.type == .window_close) {
+                        try pushCmd(.{ .close_window = window_state.cfg_id });
+                    }
+                },
+                .mouse_button => |data| {
+                    try view.pushEvt(.{ .mouse_button = data });
+                },
+                .mouse_scroll => |data| {
+                    try view.pushEvt(.{ .mouse_scroll = .{ data.x, data.y } });
+                },
+                else => {},
+            }
         }
     }
 
-    var iter = app.cmds.iterator();
-    while (iter.next()) |node| {
-        const cmd = node.command;
+    {
+        prof.enter(@src(), "Process commands", .{});
+        defer prof.leave();
 
-        switch (cmd) {
-            .open_window => {
-                const cfg_workspace = cfg.find("workspace") orelse unreachable;
+        var iter = app.cmds.iterator();
+        while (iter.next()) |node| {
+            const cmd = node.command;
 
-                _ = try cfg.insert(cfg_workspace, "window");
-            },
-            .close_window => |cfg_id| {
-                var win_iter = app.window_states.iterator();
+            switch (cmd) {
+                .open_window => {
+                    const cfg_workspace = cfg.find("workspace") orelse unreachable;
 
-                while (win_iter.next()) |window_state| {
-                    if (window_state.cfg_id == cfg_id) {
-                        const cfg_window = cfg.get(cfg_id) orelse unreachable;
-                        cfg.remove(cfg_window);
-                        break;
+                    _ = try cfg.insert(cfg_workspace, "window");
+                },
+                .close_window => |cfg_id| {
+                    var win_iter = app.window_states.iterator();
+
+                    while (win_iter.next()) |window_state| {
+                        if (window_state.cfg_id == cfg_id) {
+                            const cfg_window = cfg.get(cfg_id) orelse unreachable;
+                            cfg.remove(cfg_window);
+                            break;
+                        }
                     }
-                }
-            },
+                },
+            }
         }
     }
 

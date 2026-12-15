@@ -12,6 +12,8 @@ pub const Message = struct {
 };
 
 pub const Event = union(enum) {
+    mark_frame,
+    thread_name: []const u8,
     enter_zone: struct {
         module: []const u8,
         file: []const u8,
@@ -23,5 +25,5 @@ pub const Event = union(enum) {
 };
 
 pub const Header = struct {
-    payload_size: u32,
+    payload_size: usize,
 };
