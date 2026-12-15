@@ -26,8 +26,6 @@ const Server = struct {
     accept_fd: posix.fd_t,
     accept_c: io.Completion,
     cancel_c: io.Completion,
-    accepting: bool,
-    canceling: bool,
 
     connections: DoublyLinkedList(Connection),
 
@@ -47,15 +45,13 @@ pub fn init() void {
         .accept_fd = undefined,
         .accept_c = .noop,
         .cancel_c = .noop,
-        .accepting = false,
-        .canceling = false,
         .connections = .empty,
         .restart = null,
     };
 }
 
 pub fn deinit() void {
-    if (server.accepting) posix.close(server.accept_fd);
+    if (server.accept_c.state != .idle) posix.close(server.accept_fd);
 
     while (server.connections.first) |connection| destroy(connection);
 
@@ -79,7 +75,6 @@ pub fn start(addr: net.IpAddress) !void {
     try io.listen(fd, addr);
 
     server.accept_fd = fd;
-    server.accepting = true;
     server.state = .listening;
     io.accept(&server.accept_c, __accept, server.accept_fd);
 }
@@ -91,19 +86,18 @@ pub fn stop() void {
 
     server.state = .stopping;
 
-    server.canceling = true;
     io.cancel(&server.cancel_c, __cancel, &server.accept_c);
 
     var it = server.connections.first;
     while (it) |connection| : (it = connection.next) {
-        posix.shutdown(connection.fd, posix.SHUT.RDWR) catch {};
+        io.shutdown(&connection.shutdown_c, __shutdown, connection.fd);
     }
 }
 
 fn settle() void {
     if (server.state != .stopping or
-        server.accepting or
-        server.canceling or
+        server.accept_c.state != .idle or
+        server.cancel_c.state != .idle or
         server.connections.first != null) return;
 
     server.state = .stopped;
@@ -115,7 +109,6 @@ fn settle() void {
 }
 
 fn __cancel(_: *io.Completion, _: void) bool {
-    server.canceling = false;
     settle();
     return false;
 }
@@ -125,7 +118,6 @@ fn __accept(_: *io.Completion, res: anyerror!posix.fd_t) bool {
         if (res) |fd| posix.close(fd) else |_| {}
 
         posix.close(server.accept_fd);
-        server.accepting = false;
         settle();
         return false;
     }
@@ -152,6 +144,7 @@ fn accept(fd: posix.fd_t) !void {
     connection.* = .{
         .recv_size = 0,
         .recv_c = .noop,
+        .shutdown_c = .noop,
         .fd = fd,
         .recv_buffer = try global.gpa.alloc(u8, profiler_message_size_max),
     };
@@ -162,8 +155,20 @@ fn accept(fd: posix.fd_t) !void {
 }
 
 fn close(connection: *Connection) void {
+    if (connection.recv_c.state != .idle or
+        connection.shutdown_c.state != .idle) return;
+
     destroy(connection);
     settle();
+}
+
+fn __shutdown(c: *io.Completion, res: io.ShutdownError!void) bool {
+    const connection: *Connection = @fieldParentPtr("shutdown_c", c);
+
+    res catch |err| log.err("Shutdown err={}", .{err});
+    close(connection);
+
+    return false;
 }
 
 fn destroy(connection: *Connection) void {
@@ -258,6 +263,7 @@ const Connection = struct {
     prev: ?*Connection = null,
     fd: posix.fd_t,
     recv_c: io.Completion,
+    shutdown_c: io.Completion,
     recv_buffer: []u8,
     recv_size: u32,
 };

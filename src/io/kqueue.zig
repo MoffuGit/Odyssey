@@ -120,6 +120,7 @@ pub const Loop = struct {
                 },
             }
             completion.result = .cancel;
+            completion.state = .idle;
             _ = completion.callback(completion);
         }
 

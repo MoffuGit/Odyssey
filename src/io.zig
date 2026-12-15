@@ -10,6 +10,7 @@ pub const Waker = io.Waker;
 pub const RecvError = io.RecvError;
 pub const ConnectError = io.ConnectError;
 pub const SendError = io.SendError;
+pub const ShutdownError = io.ShutdownError;
 pub const net = @import("io/net.zig");
 pub const posix = @import("io/posix.zig");
 
@@ -74,6 +75,11 @@ pub fn timer(completion: *Completion, function: anytype, ms: u64) void {
 
 pub fn cancel(completion: *Completion, function: anytype, target: *Completion) void {
     completion.set(function, .cancel, target);
+    local.submit(completion);
+}
+
+pub fn shutdown(completion: *Completion, function: anytype, fd: posix.fd_t) void {
+    completion.set(function, .shutdown, .{ .socket = fd, .how = .both });
     local.submit(completion);
 }
 
