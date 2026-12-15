@@ -98,42 +98,6 @@ pub const Loop = struct {
     pub fn tick(self: *Loop, wait: bool) !void {
         var should_wait: bool = wait;
 
-        while (self.preparing.pop()) |completion| {
-            switch (completion.operation) {
-                .connect => |*data| {
-                    if (posix.connect(data.socket, &data.addr, data.addr_len)) {
-                        completion.state = .completed;
-                        self.completions.append(completion);
-                    } else |err| {
-                        switch (err) {
-                            error.WouldBlock => self.submissions.append(completion),
-
-                            else => completion.result = .{ .connect = err },
-                        }
-                    }
-                },
-                .shutdown => |*data| {
-                    completion.result = .{
-                        .shutdown = posix.shutdown(data.socket, switch (data.how) {
-                            .recv => posix.SHUT.RD,
-                            .send => posix.SHUT.WR,
-                            .both => posix.SHUT.RDWR,
-                        }),
-                    };
-                    completion.state = .completed;
-                    self.completions.append(completion);
-                },
-                .close => |data| {
-                    posix.close(data);
-                    completion.result = .{ .close = {} };
-
-                    completion.state = .completed;
-                    self.completions.append(completion);
-                },
-                else => unreachable,
-            }
-        }
-
         while (self.cancellations.pop()) |completion| {
             const target: *Completion = completion.operation.cancel;
             switch (target.state) {
@@ -157,6 +121,56 @@ pub const Loop = struct {
             }
             completion.result = .cancel;
             _ = completion.callback(completion);
+        }
+
+        while (self.preparing.pop()) |completion| {
+            if (completion.state == .completed) {
+                self.completions.append(completion);
+                continue;
+            }
+
+            switch (completion.operation) {
+                .connect => |*data| {
+                    assert(!completion.prepared);
+
+                    completion.prepared = true;
+
+                    if (posix.connect(data.socket, &data.addr, data.addr_len)) {
+                        completion.state = .completed;
+                        completion.result = .{ .connect = {} };
+                        self.completions.append(completion);
+                    } else |err| switch (err) {
+                        error.WouldBlock => {
+                            self.submissions.append(completion);
+                        },
+
+                        else => {
+                            completion.state = .completed;
+                            completion.result = .{ .connect = err };
+                            self.completions.append(completion);
+                        },
+                    }
+                },
+                .shutdown => |*data| {
+                    completion.result = .{
+                        .shutdown = posix.shutdown(data.socket, switch (data.how) {
+                            .recv => posix.SHUT.RD,
+                            .send => posix.SHUT.WR,
+                            .both => posix.SHUT.RDWR,
+                        }),
+                    };
+                    completion.state = .completed;
+                    self.completions.append(completion);
+                },
+                .close => |data| {
+                    posix.close(data);
+                    completion.result = .{ .close = {} };
+
+                    completion.state = .completed;
+                    self.completions.append(completion);
+                },
+                else => unreachable,
+            }
         }
 
         var kevents: [256]posix.Kevent = undefined;
@@ -339,7 +353,6 @@ pub const Loop = struct {
                 };
                 completion.state = .active;
                 self.inflight += 1;
-                //TODO: handle the push error
                 scheduler.push(&completion.task) catch unreachable;
             },
             .cancel => {
@@ -350,7 +363,15 @@ pub const Loop = struct {
                 completion.state = .submitted;
                 self.submissions.append(completion);
             },
-            .connect, .shutdown, .close => {
+            .connect => {
+                completion.state = .submitted;
+                if (completion.prepared) {
+                    self.submissions.append(completion);
+                } else {
+                    self.preparing.append(completion);
+                }
+            },
+            .shutdown, .close => {
                 completion.state = .submitted;
                 self.preparing.append(completion);
             },
@@ -505,7 +526,7 @@ const AcceptError = error{
     posix.UnexpectedError ||
     Canceled;
 
-const ConnectError = error{
+pub const ConnectError = error{
     AccessDenied,
     AddressFamilyNotSupported,
     AddressInUse,
@@ -611,6 +632,7 @@ pub const Completion = struct {
     stopped: atomic.Value(bool) = .init(false),
 
     state: State,
+    prepared: bool = false,
 
     pub fn noopCallback(_: *Completion) bool {
         return false;
@@ -702,37 +724,8 @@ pub const Completion = struct {
                 self.result = .{ .accept = posix.accept(data.socket, &data.addr, &data.addr_size, data.flags) };
             },
             .connect => |*data| {
-                self.result = .{ .connect = {} };
-
-                var err_code: c_int = 0;
-                var err_len: posix.socklen_t = @sizeOf(c_int);
-                const rc = std.c.getsockopt(data.socket, posix.SOL.SOCKET, posix.SO.ERROR, &err_code, &err_len);
-                switch (posix.errno(rc)) {
-                    .SUCCESS => {
-                        if (err_code != 0) {
-                            const err: ConnectError = switch (@as(posix.E, @fromBackingInt(@intCast(@as(u16, @intCast(err_code)))))) {
-                                .ACCES => error.AccessDenied,
-                                .PERM => error.PermissionDenied,
-                                .ADDRINUSE => error.AddressInUse,
-                                .ADDRNOTAVAIL => error.AddressNotAvailable,
-                                .AFNOSUPPORT => error.AddressFamilyNotSupported,
-                                .AGAIN, .INPROGRESS => error.WouldBlock,
-                                .ALREADY => error.ConnectionPending,
-                                .CONNREFUSED => error.ConnectionRefused,
-                                .CONNRESET => error.ConnectionResetByPeer,
-                                .HOSTUNREACH, .NETUNREACH => error.NetworkUnreachable,
-                                .TIMEDOUT => error.ConnectionTimedOut,
-                                .NOENT => error.FileNotFound,
-                                .BADF, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE, .CONNABORTED => unreachable,
-                                else => |err| posix.unexpectedErrno(err),
-                            };
-                            self.result = .{ .connect = err };
-                        }
-                    },
-                    else => |err| {
-                        self.result = .{ .connect = posix.unexpectedErrno(err) };
-                    },
-                }
+                assert(self.prepared);
+                self.result = .{ .connect = posix.getsockoptError(data.socket) };
             },
             .send => |*data| {
                 const buffer = switch (data.buffer) {
@@ -785,6 +778,7 @@ pub const Completion = struct {
         };
 
         self.* = .{
+            .prepared = false,
             .state = .idle,
             .operation = @unionInit(Operation, @tagName(op_tag), op_data),
             .callback = TypeErased.complete,

@@ -254,7 +254,7 @@ pub fn accept(fd: fd_t, noalias addr: ?*sockaddr, noalias addr_len: ?*socklen_t,
             .INTR => {
                 continue;
             },
-            .AGAIN => |err| errnoBug(err),
+            .AGAIN => error.WouldBlock,
             .BADF => |err| errnoBug(err),
             .CONNABORTED => error.ConnectionAborted,
             .FAULT => |err| errnoBug(err),
@@ -524,4 +524,45 @@ pub fn getTime(clk_id: std.c.clockid_t, tp: *timespec) void {
         .SUCCESS => {},
         else => {},
     }
+}
+
+pub fn getsockoptError(fd: posix.socket_t) ConnectError!void {
+    var err_code: c_int = 0;
+    var err_len: posix.socklen_t = @sizeOf(c_int);
+
+    const rc = std.c.getsockopt(
+        fd,
+        posix.SOL.SOCKET,
+        posix.SO.ERROR,
+        &err_code,
+        &err_len,
+    );
+
+    switch (posix.errno(rc)) {
+        .SUCCESS => {},
+        else => |err| return posix.unexpectedErrno(err),
+    }
+
+    if (err_len != @sizeOf(c_int)) {
+        return error.Unexpected;
+    }
+
+    if (err_code == 0) return;
+
+    return switch (@as(posix.E, @fromBackingInt(@intCast(err_code)))) {
+        .ACCES => error.AccessDenied,
+        .PERM => error.PermissionDenied,
+        .ADDRINUSE => error.AddressInUse,
+        .ADDRNOTAVAIL => error.AddressNotAvailable,
+        .AFNOSUPPORT => error.AddressFamilyNotSupported,
+        .AGAIN, .INPROGRESS => error.WouldBlock,
+        .ALREADY => error.ConnectionPending,
+        .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .HOSTUNREACH, .NETUNREACH => error.NetworkUnreachable,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .NOENT => error.FileNotFound,
+        .BADF, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE, .CONNABORTED => unreachable,
+        else => |err| posix.unexpectedErrno(err),
+    };
 }

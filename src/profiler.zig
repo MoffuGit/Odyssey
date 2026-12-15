@@ -144,8 +144,23 @@ fn __run(
     };
 }
 
-fn __connect(_: *io.Completion, res: anyerror!void) bool {
-    res catch unreachable;
+fn __connect(_: *io.Completion, res: io.ConnectError!void) bool {
+    res catch {
+        posix.close(profiler.client_fd);
+
+        const addr = net.IpAddress.parseIp4("127.0.0.1", 3131) catch unreachable;
+
+        profiler.client_fd = posix.socket(
+            posix.posixAddressFamily(&addr),
+            posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
+            posix.IPPROTO.TCP,
+        ) catch unreachable;
+
+        io.connect(&profiler.connect_c, __connect, profiler.client_fd, addr);
+
+        return false;
+    };
+
     profiler.connected = true;
     log.debug("client connected", .{});
     return false;

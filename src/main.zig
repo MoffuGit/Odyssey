@@ -27,6 +27,9 @@ pub fn main(init: std.process.Init) !void {
     try global.init(init.gpa, init.io);
     defer global.deinit();
 
+    try prof.init();
+    defer prof.deinit();
+
     var loop: io.Loop = undefined;
 
     try loop.init();
@@ -51,9 +54,6 @@ pub fn main(init: std.process.Init) !void {
 
     try config.init();
     defer config.deinit();
-
-    try prof.init();
-    defer prof.deinit();
 
     try app.init();
     defer app.deinit();

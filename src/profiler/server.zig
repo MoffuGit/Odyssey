@@ -38,6 +38,7 @@ pub fn init() !void {
     try io.listen(fd, addr);
 
     server.accept_fd = fd;
+    log.debug("server is accepting", .{});
     io.accept(&server.accept_c, __acept, server.accept_fd);
 }
 
@@ -49,7 +50,7 @@ pub fn deinit() void {
 
 fn __acept(_: *io.Completion, res: anyerror!i32) bool {
     accept(res catch unreachable) catch |err| log.err("{}", .{err});
-    return false;
+    return true;
 }
 
 fn accept(fd: i32) !void {
