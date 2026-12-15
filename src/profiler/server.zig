@@ -38,7 +38,6 @@ pub fn init() !void {
     try io.listen(fd, addr);
 
     server.accept_fd = fd;
-    log.debug("server is accepting", .{});
     io.accept(&server.accept_c, __acept, server.accept_fd);
 }
 
@@ -49,7 +48,7 @@ pub fn deinit() void {
 }
 
 fn __acept(_: *io.Completion, res: anyerror!i32) bool {
-    accept(res catch unreachable) catch |err| log.err("{}", .{err});
+    accept(res catch unreachable) catch |err| log.err("Accept err={}", .{err});
     return true;
 }
 
@@ -58,15 +57,13 @@ fn accept(fd: i32) !void {
     const connection = try arena.create(Connection);
     connection.* = .{
         .recv_c = .noop,
-        .send_c = .noop,
         .fd = fd,
         .recv_buffer = undefined,
     };
+    connection.recv_buffer = try arena.alloc(u8, 64 * 1024);
     server.connections.append(connection);
 
-    log.debug("server accepts", .{});
-
-    io.recv(&connection.recv_c, __recv, fd, &connection.recv_buffer);
+    io.recv(&connection.recv_c, __recv, fd, connection.recv_buffer);
 }
 
 pub fn __recv(c: *io.Completion, res: io.RecvError!usize) bool {
@@ -75,7 +72,7 @@ pub fn __recv(c: *io.Completion, res: io.RecvError!usize) bool {
     const n = res catch |err| switch (err) {
         error.WouldBlock => return true,
         else => {
-            log.err("server recv err={}", .{err});
+            log.err("Recv err={}", .{err});
             return false;
         },
     };
@@ -90,6 +87,5 @@ const Connection = struct {
     next: ?*Connection = null,
     fd: posix.fd_t,
     recv_c: io.Completion,
-    recv_buffer: [1024]u8,
-    send_c: io.Completion,
+    recv_buffer: []u8,
 };

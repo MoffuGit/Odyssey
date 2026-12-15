@@ -28,6 +28,7 @@ const serde = @import("serde.zig");
 const log = std.log.scoped(.profiler);
 
 const send_buffer_size = 64 * 1024;
+const buffer_count = 2;
 
 pub var profiler: Profiler = undefined;
 
@@ -35,31 +36,35 @@ const Profiler = struct {
     arena: heap.ArenaAllocator,
     future: Io.Future(void),
 
-    timer_c: io.Completion,
-
-    client_fd: posix.fd_t,
-    connected: bool,
-    connect_c: io.Completion,
-    client_send_c: io.Completion,
-    load: heap.FixedBufferAllocator,
-    sending: []u8,
-
     stop: io.Waker,
     stop_c: io.Completion,
+    timer_c: io.Completion,
+    client_c: io.Completion,
+
+    fd: posix.fd_t,
+    connected: bool,
+
+    buffers: [buffer_count][]u8,
+    tick: u64,
+
+    load: heap.FixedBufferAllocator,
+
+    target: ?*Thread,
+    threads: atomic.Value(?*Thread),
 
     next_id: atomic.Value(u64),
     next_msg_id: atomic.Value(u64),
-    threads: atomic.Value(?*Thread),
 };
 
 pub fn init() !void {
     if (!enabled) return;
 
     profiler = .{
-        .client_send_c = .noop,
+        .buffers = undefined,
+        .tick = 0,
+        .target = null,
         .load = undefined,
-        .sending = undefined,
-        .connect_c = .noop,
+        .client_c = .noop,
         .arena = .init(global.gpa),
         .stop = .noop,
         .stop_c = .noop,
@@ -67,25 +72,29 @@ pub fn init() !void {
         .future = undefined,
         .next_id = .init(0),
         .threads = .init(null),
-        .client_fd = undefined,
+        .fd = undefined,
         .connected = false,
         .next_msg_id = .init(0),
     };
 
+    const arena = profiler.arena.allocator();
     errdefer profiler.arena.deinit();
 
-    profiler.load = .init(try profiler.arena.allocator().alloc(u8, send_buffer_size));
-    profiler.sending = try profiler.arena.allocator().alloc(u8, send_buffer_size);
+    for (0..2) |idx| {
+        profiler.buffers[idx] = try arena.alloc(u8, send_buffer_size);
+    }
+
+    profiler.load = .init(profiler.buffers[profiler.tick]);
 
     const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
 
-    profiler.client_fd = try posix.socket(
+    profiler.fd = try posix.socket(
         posix.posixAddressFamily(&addr),
         posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
         posix.IPPROTO.TCP,
     );
 
-    errdefer posix.close(profiler.client_fd);
+    errdefer posix.close(profiler.fd);
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -108,7 +117,7 @@ pub fn deinit() void {
     profiler.future.await(global.io);
     profiler.stop.deinit();
     profiler.arena.deinit();
-    posix.close(profiler.client_fd);
+    posix.close(profiler.fd);
     profiler = undefined;
 }
 
@@ -131,7 +140,7 @@ fn __run(
     io.select(&loop);
 
     const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
-    io.connect(&profiler.connect_c, __connect, profiler.client_fd, addr);
+    io.connect(&profiler.client_c, __connect, profiler.fd, addr);
 
     profiler.stop = try io.await(&profiler.stop_c, __stop);
 
@@ -146,23 +155,22 @@ fn __run(
 
 fn __connect(_: *io.Completion, res: io.ConnectError!void) bool {
     res catch {
-        posix.close(profiler.client_fd);
+        posix.close(profiler.fd);
 
         const addr = net.IpAddress.parseIp4("127.0.0.1", 3131) catch unreachable;
 
-        profiler.client_fd = posix.socket(
+        profiler.fd = posix.socket(
             posix.posixAddressFamily(&addr),
             posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
             posix.IPPROTO.TCP,
         ) catch unreachable;
 
-        io.connect(&profiler.connect_c, __connect, profiler.client_fd, addr);
+        io.connect(&profiler.client_c, __connect, profiler.fd, addr);
 
         return false;
     };
 
     profiler.connected = true;
-    log.debug("client connected", .{});
     return false;
 }
 
@@ -175,31 +183,43 @@ fn __stop(_: *io.Completion, res: anyerror!void) bool {
 }
 
 fn __tick(_: *io.Completion, _: anyerror!void) bool {
-    tick() catch |err| log.err("Err={}", .{err});
+    tick() catch |err| log.err("Tick err={}", .{err});
 
     return true;
 }
 
 fn tick() !void {
-    var curr = profiler.threads.load(.monotonic);
+    const head = profiler.threads.load(.acquire) orelse return;
+    const start = profiler.target orelse head;
 
-    while (curr) |t| : (curr = t.next) {
-        _ = t.queue.pop(profiler.load.allocator(), global.io) catch continue;
+    var curr = start;
+
+    while (true) {
+        const next = curr.next;
+
+        _ = curr.queue.pop(profiler.load.allocator(), global.io) catch {};
+
+        if (next) |n| {
+            curr = n;
+        } else {
+            curr = head;
+        }
+
+        if (curr == start) break;
     }
 
-    flush();
-}
+    profiler.target = curr;
 
-fn flush() void {
-    if (!profiler.connected) return;
-    if (profiler.client_send_c.state != .idle) return;
-    if (profiler.load.end_index == 0) return;
+    if (profiler.connected and
+        profiler.client_c.state == .idle and
+        profiler.load.end_index > 0)
+    {
+        const loaded = profiler.load.buffer[0..profiler.load.end_index];
+        profiler.tick +%= 1;
+        profiler.load = .init(profiler.buffers[profiler.tick % buffer_count]);
 
-    const loaded = profiler.load.buffer[0..profiler.load.end_index];
-    profiler.load = .init(profiler.sending);
-    profiler.sending = loaded.ptr[0..send_buffer_size];
-
-    io.send(&profiler.client_send_c, __send, profiler.client_fd, loaded);
+        io.send(&profiler.client_c, __send, profiler.fd, loaded);
+    }
 }
 
 fn __send(c: *io.Completion, r: io.SendError!usize) bool {
@@ -208,13 +228,13 @@ fn __send(c: *io.Completion, r: io.SendError!usize) bool {
         return false;
     };
 
-    const rest = c.operation.send.buffer.slice[n..];
-    if (rest.len > 0) {
-        c.operation.send.buffer.slice = rest;
+    const missing = c.operation.send.buffer.slice[n..];
+
+    if (missing.len > 0) {
+        c.operation.send.buffer.slice = missing;
         return true;
     }
 
-    flush();
     return false;
 }
 
@@ -232,7 +252,7 @@ fn pushMsg(evt: common.Event) void {
     }) catch unreachable;
 
     if (!t.queue.tryPush(buffer[0..writer.end])) {
-        log.debug("consider ticking faster or making the queue bigger", .{});
+        log.warn("consider ticking faster or making the queue bigger", .{});
     }
 }
 
