@@ -69,7 +69,7 @@ pub fn init(child: Allocator) ChunkAllocator {
     return .{
         .child = child,
         .io = undefined,
-        .mutex = .init,
+        .mutex = undefined,
         .pools = @splat(.empty),
         .buckets = @splat(.empty),
     };
