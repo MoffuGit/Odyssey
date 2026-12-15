@@ -2,6 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
+pub const header_size = @sizeOf(Header);
+
 pub const Message = struct {
     id: u64,
     thread_id: u64,
@@ -18,4 +20,8 @@ pub const Event = union(enum) {
         scope: []const u8,
     },
     leave_zone,
+};
+
+pub const Header = struct {
+    payload_size: u32,
 };

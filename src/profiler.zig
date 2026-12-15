@@ -84,7 +84,7 @@ pub fn init() !void {
         profiler.buffers[idx] = try arena.alloc(u8, send_buffer_size);
     }
 
-    profiler.load = .init(profiler.buffers[profiler.tick]);
+    profiler.load = .init(profiler.buffers[profiler.tick][common.header_size..]);
 
     const addr = try net.IpAddress.parseIp4("127.0.0.1", 3131);
 
@@ -216,7 +216,7 @@ fn tick() !void {
     {
         const loaded = profiler.load.buffer[0..profiler.load.end_index];
         profiler.tick +%= 1;
-        profiler.load = .init(profiler.buffers[profiler.tick % buffer_count]);
+        profiler.load = .init(profiler.buffers[profiler.tick % buffer_count][common.header_size..]);
 
         io.send(&profiler.client_c, __send, profiler.fd, loaded);
     }
