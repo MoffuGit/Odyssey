@@ -226,6 +226,7 @@ pub fn connect(fd: fd_t, addr: *const posix.sockaddr, addr_len: posix.socklen_t)
 pub fn shutdown(fd: fd_t, how: c_int) ShutdownError!void {
     return switch (posix.errno(posix.system.shutdown(fd, how))) {
         .SUCCESS => {},
+        .NOTCONN => error.SocketUnconnected,
         else => |err| posix.unexpectedErrno(err),
     };
 }

@@ -22,8 +22,15 @@ pub const Event = union(enum) {
         scope: []const u8,
     },
     leave_zone,
+    session_start: []const u8,
+    session_end,
+};
+
+pub const SessionKey = struct {
+    key: u64,
 };
 
 pub const Header = struct {
     payload_size: usize,
+    session: u64,
 };

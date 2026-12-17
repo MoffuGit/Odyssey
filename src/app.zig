@@ -23,7 +23,9 @@ const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
 
-const prof = @import("profiler.zig").scoped(.app);
+const profiler = @import("profiler.zig");
+
+const prof = profiler.scoped(.app);
 const log = std.log.scoped(.app);
 
 var app: App = undefined;
@@ -80,6 +82,8 @@ pub fn __display() bool {
     prof.markFrame();
 
     display() catch |err| log.err("frame err={}", .{err});
+
+    prof.tick();
 
     return true;
 }
