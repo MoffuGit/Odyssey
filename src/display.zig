@@ -13,7 +13,7 @@ display_c: io.Completion,
 display_link: *macos.video.DisplayLink,
 waker: io.Waker,
 
-pub fn init(self: *Display, comptime function: *const fn () bool) !void {
+pub fn init(self: *Display, comptime function: *const fn () void) !void {
     self.* = .{
         .display_link = undefined,
         .display_c = .noop,
@@ -21,13 +21,17 @@ pub fn init(self: *Display, comptime function: *const fn () bool) !void {
     };
 
     const Callback = struct {
-        pub fn callback(_: *io.Completion, res: anyerror!void) bool {
+        pub fn callback(c: *io.Completion, res: anyerror!void) void {
             res catch unreachable;
 
-            const pool = objc.AutoreleasePool.init();
-            defer pool.deinit();
+            {
+                const pool = objc.AutoreleasePool.init();
+                defer pool.deinit();
 
-            return @call(.always_inline, function, .{});
+                @call(.always_inline, function, .{});
+            }
+
+            io.submit(c);
         }
     };
 
