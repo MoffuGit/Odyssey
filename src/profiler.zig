@@ -216,8 +216,8 @@ fn __run(started: *Io.Event) !void {
     }
 }
 
-fn __tick(_: *io.Completion, res: anyerror!void) bool {
-    res catch return false;
+fn __tick(c: *io.Completion, res: anyerror!void) void {
+    res catch return;
 
     {
         const t_arena = global.tarena();
@@ -261,7 +261,7 @@ fn __tick(_: *io.Completion, res: anyerror!void) bool {
                 posix.close(profiler.fd);
 
                 if (close.retry) {
-                    startBackoff();
+                    backoff();
                 } else {
                     recording.store(false, .release);
                     profiler.key = 0;
@@ -314,14 +314,12 @@ fn __tick(_: *io.Completion, res: anyerror!void) bool {
 
     if (stop) io.stop();
 
-    return true;
+    io.submit(c);
 }
 
-fn __quit(_: *io.Completion, _: anyerror!void) bool {
+fn __quit(_: *io.Completion, _: anyerror!void) void {
     log.warn("Quit before the session's end packet was sent", .{});
     io.stop();
-
-    return false;
 }
 
 fn wake() void {
@@ -336,13 +334,12 @@ fn terminate(close: Close) void {
     };
 
     profiler.state = .{ .terminating = close };
-    wake();
 }
 
 fn connect() void {
     profiler.fd = clientSocket() catch |err| {
         log.err("Socket err={}", .{err});
-        startBackoff();
+        backoff();
         return;
     };
 
@@ -357,134 +354,112 @@ fn connected() bool {
     };
 }
 
-fn startBackoff() void {
+fn backoff() void {
     profiler.state = .backoff;
     io.timer(&profiler.link_c, __backoff, profiler.backoff_ms);
     profiler.backoff_ms = @min(profiler.backoff_ms * 2, backoff_max_ms);
 }
 
-fn __backoff(_: *io.Completion, _: anyerror!void) bool {
+fn __backoff(_: *io.Completion, _: anyerror!void) void {
     assert(profiler.state == .backoff);
 
     profiler.state = .idle;
     wake();
-
-    return false;
 }
 
-fn __connect(_: *io.Completion, res: io.ConnectError!void) bool {
+fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
     assert(profiler.state == .connecting);
 
-    res catch {
+    if (res) {
+        if (profiler.key != 0) {
+            profiler.state = .recording;
+        } else if (profiler.session_name) |name| {
+            profiler.sending = &.{};
+            profiler.fixed.reset();
+            _ = profiler.fixed.allocator().dupe(u8, name) catch unreachable;
+            profiler.state = .{ .starting = .{ .cancelled = false } };
+        } else {
+            profiler.state = .{ .terminating = .{ .retry = false } };
+        }
+    } else |_| {
         profiler.state = .{ .terminating = .{ .retry = true } };
-        wake();
-        return false;
-    };
-
-    if (profiler.key != 0) {
-        profiler.state = .recording;
-    } else if (profiler.session_name) |name| {
-        profiler.sending = &.{};
-        profiler.fixed.reset();
-        _ = profiler.fixed.allocator().dupe(u8, name) catch unreachable;
-        profiler.state = .{ .starting = .{ .cancelled = false } };
-    } else {
-        profiler.state = .{ .terminating = .{ .retry = false } };
-        wake();
-        return false;
     }
 
-    io.recv(&profiler.recv_c, __recv, profiler.fd, &profiler.recv_buffer);
-    wake();
+    if (profiler.state != .terminating) {
+        io.recv(&profiler.recv_c, __recv, profiler.fd, &profiler.recv_buffer);
+    }
 
-    return false;
+    wake();
 }
 
-fn __recv(c: *io.Completion, res: io.RecvError!usize) bool {
-    if (profiler.state == .terminating) {
-        wake();
-        return false;
-    }
-
-    const n = res catch |err| {
-        log.err("Recv err={}", .{err});
-        terminate(.{ .retry = true });
-        return false;
-    };
-
-    if (n == 0) {
-        terminate(.{ .retry = profiler.state == .starting });
-        return false;
-    }
-
-    profiler.backoff_ms = backoff_min_ms;
-
-    const rest = c.operation.recv.buffer.slice[n..];
-
-    if (rest.len > 0) {
-        c.operation.recv.buffer.slice = rest;
-        return true;
-    }
-
-    switch (profiler.state) {
-        .starting => |start| {
-            profiler.key = mem.bytesToValue(common.SessionKey, &profiler.recv_buffer).key;
-
-            if (start.cancelled) {
-                profiler.state = .stopping;
+fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
+    if (profiler.state != .terminating) {
+        if (res) |n| {
+            if (n == 0) {
+                terminate(.{ .retry = profiler.state == .starting });
             } else {
-                discard();
+                profiler.backoff_ms = backoff_min_ms;
 
-                var it = profiler.threads.load(.acquire);
-                while (it) |t| : (it = t.next) {
-                    const len = t.name_len.load(.acquire);
-                    if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
+                const rest = c.operation.recv.buffer.slice[n..];
+
+                if (rest.len > 0) {
+                    io.recv(c, __recv, profiler.fd, rest);
+                } else {
+                    switch (profiler.state) {
+                        .starting => |start| {
+                            profiler.key = mem.bytesToValue(common.SessionKey, &profiler.recv_buffer).key;
+
+                            if (start.cancelled) {
+                                profiler.state = .stopping;
+                            } else {
+                                discard();
+
+                                var it = profiler.threads.load(.acquire);
+                                while (it) |t| : (it = t.next) {
+                                    const len = t.name_len.load(.acquire);
+                                    if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
+                                }
+
+                                profiler.state = .recording;
+                                recording.store(true, .release);
+                            }
+                        },
+                        else => {},
+                    }
+
+                    io.recv(&profiler.recv_c, __recv, profiler.fd, &profiler.recv_buffer);
                 }
-
-                profiler.state = .recording;
-                recording.store(true, .release);
             }
-        },
-        else => {},
+        } else |err| {
+            log.err("Recv err={}", .{err});
+            terminate(.{ .retry = true });
+        }
     }
 
-    io.recv(&profiler.recv_c, __recv, profiler.fd, &profiler.recv_buffer);
     wake();
-
-    return false;
 }
 
-fn __send(c: *io.Completion, res: io.SendError!usize) bool {
-    if (profiler.state == .terminating) {
-        wake();
-        return false;
-    }
+fn __send(c: *io.Completion, res: io.SendError!usize) void {
+    if (profiler.state != .terminating) {
+        if (res) |n| {
+            const rest = c.operation.send.buffer.slice[n..];
 
-    const n = res catch |err| {
-        log.err("Send err={}", .{err});
-        terminate(.{ .retry = true });
-        return false;
-    };
+            if (rest.len > 0) {
+                io.send(c, __send, profiler.fd, rest);
+            } else {
+                const header = mem.bytesToValue(common.Header, profiler.sending[0..common.header_size]);
 
-    const rest = c.operation.send.buffer.slice[n..];
+                profiler.sending = &.{};
 
-    if (rest.len > 0) {
-        c.operation.send.buffer.slice = rest;
-        return true;
-    }
-
-    const header = mem.bytesToValue(common.Header, profiler.sending[0..common.header_size]);
-
-    profiler.sending = &.{};
-
-    if (header.session_end) {
-        terminate(.{ .retry = false });
-        return false;
+                if (header.session_end) terminate(.{ .retry = false });
+            }
+        } else |err| {
+            log.err("Send err={}", .{err});
+            terminate(.{ .retry = true });
+        }
     }
 
     wake();
-
-    return false;
 }
 
 fn clientSocket() !posix.fd_t {
