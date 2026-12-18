@@ -121,7 +121,8 @@ pub const Loop = struct {
             }
             completion.result = .cancel;
             completion.state = .idle;
-            _ = completion.callback(completion);
+            completion.callback(completion);
+            completion.stopped.store(false, .monotonic);
         }
 
         while (self.preparing.pop()) |completion| {
@@ -131,6 +132,13 @@ pub const Loop = struct {
             }
 
             switch (completion.operation) {
+                .read => {
+                    completion.loop = self;
+                    completion.task = .{ .callback = Completion.taskCallback };
+                    completion.state = .active;
+                    self.inflight += 1;
+                    scheduler.push(&completion.task) catch unreachable;
+                },
                 .connect => |*data| {
                     assert(!completion.prepared);
 
@@ -265,6 +273,7 @@ pub const Loop = struct {
             self.inflight -= 1;
             completion.callback(completion);
             completion.result = null;
+            completion.stopped.store(false, .monotonic);
         }
 
         while (self.tasks.pop()) |c| {
@@ -284,20 +293,19 @@ pub const Loop = struct {
 
             completion.callback(completion);
             completion.result = null;
+            completion.stopped.store(false, .monotonic);
         }
 
         const timeout: ?posix.timespec = timeout: {
             if (!should_wait) break :timeout std.mem.zeroes(posix.timespec);
             const t = self.timers.peek() orelse break :timeout null;
 
-            // Determine the time in milliseconds.
             const ms_now = @as(u64, @intCast(self.time.now.sec)) * std.time.ms_per_s +
                 @as(u64, @intCast(self.time.now.nsec)) / std.time.ns_per_ms;
             const ms_next = @as(u64, @intCast(t.next.sec)) * std.time.ms_per_s +
                 @as(u64, @intCast(t.next.nsec)) / std.time.ns_per_ms;
             const ms = ms_next -| ms_now;
 
-            // Convert to s/ns for the timespec
             const sec = ms / std.time.ms_per_s;
             const nsec = (ms % std.time.ms_per_s) * std.time.ns_per_ms;
             break :timeout .{ .sec = @intCast(sec), .nsec = @intCast(nsec) };
@@ -330,6 +338,7 @@ pub const Loop = struct {
 
             c.callback(c);
             c.result = null;
+            c.stopped.store(false, .monotonic);
         }
     }
 
@@ -337,15 +346,6 @@ pub const Loop = struct {
         assert(completion.state == .idle);
 
         switch (completion.operation) {
-            .read => {
-                completion.loop = self;
-                completion.task = .{
-                    .callback = Completion.taskCallback,
-                };
-                completion.state = .active;
-                self.inflight += 1;
-                scheduler.push(&completion.task) catch unreachable;
-            },
             .cancel => {
                 completion.state = .submitted;
                 self.cancellations.append(completion);
@@ -362,7 +362,7 @@ pub const Loop = struct {
                     self.preparing.append(completion);
                 }
             },
-            .shutdown, .close => {
+            .read, .shutdown, .close => {
                 completion.state = .submitted;
                 self.preparing.append(completion);
             },
