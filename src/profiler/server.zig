@@ -343,8 +343,6 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) bool {
     }
 
     const n = res catch |err| {
-        if (err == error.WouldBlock) return true;
-
         log.err("Recv err={}", .{err});
         shutdown(connection);
         return false;
@@ -386,8 +384,6 @@ fn __send(c: *io.Completion, res: io.SendError!usize) bool {
     }
 
     const n = res catch |err| {
-        if (err == error.WouldBlock) return true;
-
         log.err("Send err={}", .{err});
         shutdown(connection);
         return false;

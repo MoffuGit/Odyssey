@@ -519,7 +519,6 @@ const AcceptError = error{
     SystemResources,
     SocketNotListening,
     NetworkDown,
-    WouldBlock,
     ConnectionAborted,
     BlockedByFirewall,
     ProtocolFailure,
@@ -560,7 +559,6 @@ pub const SendError = error{
     SymLinkLoop,
     SystemResources,
     UnreachableAddress,
-    WouldBlock,
 } || posix.UnexpectedError || Canceled;
 
 pub const WriteError = error{
@@ -590,7 +588,6 @@ pub const RecvError = error{
     SocketNotBound,
     SocketNotConnected,
     SystemResources,
-    WouldBlock,
 } || posix.UnexpectedError || Canceled;
 
 pub const ShutdownError = error{
@@ -722,7 +719,13 @@ pub const Completion = struct {
                 self.result = .{ .read = posix.read(data.fd, buffer) };
             },
             .accept => |*data| {
-                self.result = .{ .accept = posix.accept(data.socket, &data.addr, &data.addr_size, data.flags) };
+                self.result = .{
+                    .accept = posix.accept(data.socket, &data.addr, &data.addr_size, data.flags) catch |err| switch (err) {
+                        // kqueue reported the socket ready, so this cannot happen.
+                        error.WouldBlock => error.Unexpected,
+                        else => |e| e,
+                    },
+                };
             },
             .connect => |*data| {
                 assert(self.prepared);
@@ -734,7 +737,12 @@ pub const Completion = struct {
                     .array => |*array| array,
                 };
 
-                self.result = .{ .send = posix.send(data.socket, buffer) };
+                self.result = .{
+                    .send = posix.send(data.socket, buffer) catch |err| switch (err) {
+                        error.WouldBlock => error.Unexpected,
+                        else => |e| e,
+                    },
+                };
             },
             .recv => |*data| {
                 const buffer = switch (data.buffer) {
@@ -742,7 +750,12 @@ pub const Completion = struct {
                     .array => |*array| array[0..array.len],
                 };
 
-                self.result = .{ .recv = posix.recv(data.socket, buffer) };
+                self.result = .{
+                    .recv = posix.recv(data.socket, buffer) catch |err| switch (err) {
+                        error.WouldBlock => error.Unexpected,
+                        else => |e| e,
+                    },
+                };
             },
         }
     }
