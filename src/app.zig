@@ -78,14 +78,12 @@ pub fn run() !void {
     try io.run(.until_done);
 }
 
-pub fn __display() bool {
+pub fn __display() void {
     prof.markFrame();
 
     display() catch |err| log.err("frame err={}", .{err});
 
     prof.tick();
-
-    return true;
 }
 
 pub fn display() !void {
