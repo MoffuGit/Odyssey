@@ -207,7 +207,7 @@ pub const Loop = struct {
 
                 assert(completion.state == .submitted);
 
-                const event = &kevents[active];
+                const event = &kevents[submitted];
                 completion.kevent(event);
                 completion.state = .active;
                 active += 1;
