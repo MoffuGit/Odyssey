@@ -41,10 +41,10 @@ pub fn await(
 
     const TypeErased =
         struct {
-            fn complete(c: *Completion, res: io.Canceled!void) bool {
+            fn complete(c: *Completion, res: io.Canceled!void) void {
                 posix.mach.drain(c.operation.machport.port) catch |err| log.err("Drain err={}", .{err});
 
-                return @call(.always_inline, function, .{ c, res });
+                @call(.always_inline, function, .{ c, res });
             }
         };
 
@@ -135,6 +135,10 @@ pub fn listen(fd: posix.fd_t, addr: net.IpAddress) !void {
     const addr_len = posix.addressToPosix(&addr, &storage);
     try posix.bind(fd, &storage.any, addr_len);
     try posix.listen(fd, 1);
+}
+
+pub fn submit(completion: *Completion) void {
+    local.submit(completion);
 }
 
 test {
