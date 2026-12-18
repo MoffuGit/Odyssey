@@ -263,14 +263,8 @@ pub const Loop = struct {
             completion.state = .idle;
 
             self.inflight -= 1;
-
-            if (completion.callback(completion)) {
-                t.next = self.time.next_tick(t.ms);
-                self.timers.insert(t);
-                completion.state = .active;
-                completion.result = null;
-                self.inflight += 1;
-            }
+            completion.callback(completion);
+            completion.result = null;
         }
 
         while (self.tasks.pop()) |c| {
@@ -288,10 +282,8 @@ pub const Loop = struct {
 
             completion.state = .idle;
 
-            if (completion.callback(completion)) {
-                completion.result = null;
-                self.submit(completion);
-            }
+            completion.callback(completion);
+            completion.result = null;
         }
 
         const timeout: ?posix.timespec = timeout: {
@@ -336,10 +328,8 @@ pub const Loop = struct {
             assert(c.result != null);
             c.state = .idle;
 
-            if (c.callback(c)) {
-                c.result = null;
-                self.submit(c);
-            }
+            c.callback(c);
+            c.result = null;
         }
     }
 
@@ -622,7 +612,7 @@ pub const Completion = struct {
     operation: Operation,
     result: ?Result = null,
 
-    callback: *const fn (completion: *Completion) bool,
+    callback: *const fn (completion: *Completion) void,
 
     next: ?*Completion = null,
     task: Task = .noop,
@@ -632,9 +622,7 @@ pub const Completion = struct {
     state: State,
     prepared: bool = false,
 
-    pub fn noopCallback(_: *Completion) bool {
-        return false;
-    }
+    pub fn noopCallback(_: *Completion) void {}
 
     pub fn kevent(self: *Completion, event: *posix.Kevent) void {
         switch (self.operation) {
@@ -785,10 +773,10 @@ pub const Completion = struct {
         assert(self.state == .idle);
 
         const TypeErased = struct {
-            fn complete(c: *Completion) bool {
+            fn complete(c: *Completion) void {
                 const res = @field(c.result.?, @tagName(op_tag));
 
-                return @call(.always_inline, callback, .{ c, res });
+                @call(.always_inline, callback, .{ c, res });
             }
         };
 
@@ -990,12 +978,11 @@ test "mach port" {
         called: bool = false,
         completion: Completion = .noop,
 
-        fn machport(c: *Completion, res: Canceled!void) bool {
+        fn machport(c: *Completion, res: Canceled!void) void {
             const parent: *@This() = @fieldParentPtr("completion", c);
             if (res != error.Canceled) {
                 parent.called = true;
             }
-            return false;
         }
     };
 
@@ -1079,12 +1066,11 @@ test "cancel mach port" {
         called: bool = false,
         completion: Completion = .noop,
 
-        fn machport(c: *Completion, res: Canceled!void) bool {
+        fn machport(c: *Completion, res: Canceled!void) void {
             const parent: *@This() = @fieldParentPtr("completion", c);
             if (res != error.Canceled) {
                 parent.called = true;
             }
-            return false;
         }
     };
 
@@ -1108,10 +1094,9 @@ test "cancel mach port" {
         completion: Completion = .noop,
         called: bool = false,
 
-        pub fn callback(c: *Completion, _: void) bool {
+        pub fn callback(c: *Completion, _: void) void {
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.called = true;
-            return false;
         }
     };
     var cancellation: Cancelation = .{};
@@ -1163,11 +1148,10 @@ test "timer completes" {
         called: bool = false,
         completion: Completion = .noop,
 
-        fn timer(c: *Completion, res: Canceled!void) bool {
-            res catch return false;
+        fn timer(c: *Completion, res: Canceled!void) void {
+            res catch return;
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.called = true;
-            return false;
         }
     };
 
@@ -1194,16 +1178,20 @@ test "timer rearms when callback returns true" {
     const TimerTest = struct {
         times: u8 = 0,
         completion: Completion = .noop,
+        loop: *Loop,
 
-        fn timer(c: *Completion, res: Canceled!void) bool {
-            res catch return false;
+        fn timer(c: *Completion, res: Canceled!void) void {
+            res catch return;
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.times += 1;
-            return parent.times < 2;
+            if (parent.times < 2) {
+                c.set(timer, .timer, .{ .next = undefined, .completion = c, .ms = 1 });
+                parent.loop.submit(c);
+            }
         }
     };
 
-    var timer_test: TimerTest = .{};
+    var timer_test: TimerTest = .{ .loop = &loop };
 
     timer_test.completion.set(TimerTest.timer, .timer, .{
         .next = undefined,
@@ -1227,11 +1215,10 @@ test "cancel timer" {
         called: bool = false,
         completion: Completion = .noop,
 
-        fn timer(c: *Completion, res: Canceled!void) bool {
-            res catch return false;
+        fn timer(c: *Completion, res: Canceled!void) void {
+            res catch return;
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.called = true;
-            return false;
         }
     };
 
@@ -1251,10 +1238,9 @@ test "cancel timer" {
         completion: Completion = .noop,
         called: bool = false,
 
-        pub fn callback(c: *Completion, _: void) bool {
+        pub fn callback(c: *Completion, _: void) void {
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.called = true;
-            return false;
         }
     };
     var cancellation: Cancelation = .{};
@@ -1273,11 +1259,10 @@ test "read completion" {
         readed: usize = 0,
         completion: Completion = .noop,
 
-        fn reader(c: *Completion, res: ReadError!usize) bool {
-            const readed = res catch return false;
+        fn reader(c: *Completion, res: ReadError!usize) void {
+            const readed = res catch return;
             const parent: *@This() = @fieldParentPtr("completion", c);
             parent.readed = readed;
-            return false;
         }
     };
 
@@ -1317,22 +1302,19 @@ test "TCP accept/connect/send/recv/close" {
         socket: posix.fd_t,
         closed: bool,
 
-        pub fn acceptCallback(completion: *Completion, res: AcceptError!posix.fd_t) bool {
+        pub fn acceptCallback(completion: *Completion, res: AcceptError!posix.fd_t) void {
             const server_conn: *@This() = @fieldParentPtr("completion", completion);
             server_conn.socket = res catch unreachable;
-            return false;
         }
 
-        pub fn receivCallback(completion: *Completion, res: RecvError!usize) bool {
+        pub fn receivCallback(completion: *Completion, res: RecvError!usize) void {
             const server_conn: *@This() = @fieldParentPtr("completion", completion);
             server_conn.len = res catch unreachable;
-            return false;
         }
 
-        pub fn closedCallback(completion: *Completion, _: Canceled!void) bool {
+        pub fn closedCallback(completion: *Completion, _: Canceled!void) void {
             const server_conn: *@This() = @fieldParentPtr("completion", completion);
             server_conn.closed = true;
-            return false;
         }
     };
 
@@ -1343,30 +1325,26 @@ test "TCP accept/connect/send/recv/close" {
         shutdown: bool,
         closed: bool,
 
-        fn connectCallback(c: *Completion, r: ConnectError!void) bool {
+        fn connectCallback(c: *Completion, r: ConnectError!void) void {
             r catch unreachable;
             const client: *@This() = @fieldParentPtr("completion", c);
             client.connected = true;
-            return false;
         }
 
-        fn shutdownCallback(c: *Completion, r: ShutdownError!void) bool {
+        fn shutdownCallback(c: *Completion, r: ShutdownError!void) void {
             r catch unreachable;
             const client: *@This() = @fieldParentPtr("completion", c);
             client.shutdown = true;
-            return false;
         }
 
-        fn sendCallback(c: *Completion, r: SendError!usize) bool {
+        fn sendCallback(c: *Completion, r: SendError!usize) void {
             _ = r catch unreachable;
             _ = c;
-            return false;
         }
 
-        pub fn closedCallback(completion: *Completion, _: Canceled!void) bool {
+        pub fn closedCallback(completion: *Completion, _: Canceled!void) void {
             const server_conn: *@This() = @fieldParentPtr("completion", completion);
             server_conn.closed = true;
-            return false;
         }
     };
 
@@ -1379,7 +1357,7 @@ test "TCP accept/connect/send/recv/close" {
     const ln = try posix.socket(posix.posixAddressFamily(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
     errdefer posix.close(ln);
 
-    try posix.setsockopt(ln, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
+    try posix.setsockopt(ln, posix.SOL.SOCKET, posix.SO.REUSEADDR, 1);
     var storage: posix.PosixAddress = undefined;
     const addr_len = posix.addressToPosix(&address, &storage);
     try posix.bind(ln, &storage.any, addr_len);
