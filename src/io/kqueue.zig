@@ -721,7 +721,6 @@ pub const Completion = struct {
             .accept => |*data| {
                 self.result = .{
                     .accept = posix.accept(data.socket, &data.addr, &data.addr_size, data.flags) catch |err| switch (err) {
-                        // kqueue reported the socket ready, so this cannot happen.
                         error.WouldBlock => error.Unexpected,
                         else => |e| e,
                     },
