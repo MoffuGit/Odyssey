@@ -2,7 +2,19 @@ const std = @import("std");
 const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
+const constants = @import("../constants.zig");
+const posix = @import("../io.zig").posix;
+
 pub const header_size = @sizeOf(Header);
+
+pub fn setSocketOptions(fd: posix.fd_t) !void {
+    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, 1);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, 1);
+    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.KEEPALIVE, 1);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPALIVE, constants.profiler_tcp_keepidle_s);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPINTVL, constants.profiler_tcp_keepintvl_s);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, constants.profiler_tcp_keepcnt);
+}
 
 pub const Message = struct {
     id: u64,
@@ -22,8 +34,6 @@ pub const Event = union(enum) {
         scope: []const u8,
     },
     leave_zone,
-    session_start: []const u8,
-    session_end,
 };
 
 pub const SessionKey = struct {
@@ -33,4 +43,5 @@ pub const SessionKey = struct {
 pub const Header = struct {
     payload_size: usize,
     session: u64,
+    session_end: bool,
 };

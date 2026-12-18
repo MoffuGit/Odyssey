@@ -51,6 +51,7 @@ const Control = struct {
     wakeup_c: io.Completion,
     stop: io.Waker,
     stop_c: io.Completion,
+    cancel_c: io.Completion,
 
     messages: queue.Spsc(u8),
     events: queue.Spsc(u8),
@@ -77,6 +78,7 @@ pub fn init() !void {
         .wakeup_c = .noop,
         .stop = .noop,
         .stop_c = .noop,
+        .cancel_c = .noop,
         .messages = undefined,
         .events = undefined,
         .entities = undefined,
@@ -163,14 +165,19 @@ fn __stop(_: *io.Completion, res: anyerror!void) bool {
     res catch unreachable;
 
     scanner.stop();
-    io.stop();
+    profiler.stop();
+    io.cancel(&control.cancel_c, __cancel, &control.wakeup_c);
     control.messages.close(global.io);
 
     return false;
 }
 
+fn __cancel(_: *io.Completion, _: void) bool {
+    return false;
+}
+
 fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
-    res catch unreachable;
+    res catch return false;
 
     processMessages() catch |err| log.err("Err={}", .{err});
 

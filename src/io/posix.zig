@@ -13,9 +13,9 @@ pub const SHUT = posix.SHUT;
 pub const SOL = posix.SOL;
 pub const SO = posix.SO;
 pub const SOCK = posix.SOCK;
+pub const TCP = posix.TCP;
 pub const E = posix.E;
 pub const unexpectedErrno = posix.unexpectedErrno;
-pub const setsockopt = posix.setsockopt;
 const MachErr = UnexpectedError;
 pub const Kevent = std.c.kevent64_s;
 const builtin = @import("builtin");
@@ -581,4 +581,8 @@ pub fn getsockoptError(fd: posix.socket_t) ConnectError!void {
         .BADF, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE, .CONNABORTED => unreachable,
         else => |err| posix.unexpectedErrno(err),
     };
+}
+
+pub fn setsockopt(fd: posix.fd_t, level: i32, option: u32, value: c_int) !void {
+    try posix.setsockopt(fd, level, option, &std.mem.toBytes(value));
 }

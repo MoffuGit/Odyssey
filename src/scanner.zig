@@ -39,6 +39,7 @@ const Scanner = struct {
 
     waker: io.Waker,
     waker_c: io.Completion,
+    cancel_c: io.Completion,
 
     last_update: atomic.Value(i64),
     stopped: atomic.Value(bool),
@@ -54,6 +55,7 @@ pub fn init() !void {
         .worktrees = undefined,
         .waker = undefined,
         .waker_c = .noop,
+        .cancel_c = .noop,
     };
     errdefer scanner.arena.deinit();
     errdefer scanner.chunks.deinit();
@@ -79,6 +81,11 @@ pub fn deinit() void {
 
 pub fn stop() void {
     scanner.stopped.store(true, .release);
+    io.cancel(&scanner.cancel_c, __cancel, &scanner.waker_c);
+}
+
+fn __cancel(_: *io.Completion, _: void) bool {
+    return false;
 }
 
 pub fn open(key: Key, abs_path: []const u8) !void {
@@ -175,7 +182,7 @@ fn taskCallback(s_task: *scheduler.Task) void {
 }
 
 fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
-    res catch unreachable;
+    res catch return false;
 
     const chunks = scanner.chunks.threadSafeAllocator();
 

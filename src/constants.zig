@@ -13,9 +13,10 @@ pub const profiler_connect_backoff_max_ms = 5000;
 pub const profiler_session_name_max = 256;
 pub const profiler_thread_name_max = 64;
 
-pub const profiler_server_tick_ms = 100;
 pub const profiler_client_quit_ms = 1000;
-pub const profiler_client_quit_tick_ms = 1;
+pub const profiler_tcp_keepidle_s = 5;
+pub const profiler_tcp_keepintvl_s = 2;
+pub const profiler_tcp_keepcnt = 3;
 pub const profiler_thread_queue_size = 32768;
 pub const profiler_cmd_queue_size = 1024;
 

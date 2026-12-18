@@ -10,7 +10,6 @@ pub const Waker = io.Waker;
 pub const RecvError = io.RecvError;
 pub const ConnectError = io.ConnectError;
 pub const SendError = io.SendError;
-pub const ShutdownError = io.ShutdownError;
 pub const net = @import("io/net.zig");
 pub const posix = @import("io/posix.zig");
 
@@ -78,11 +77,6 @@ pub fn cancel(completion: *Completion, function: anytype, target: *Completion) v
     local.submit(completion);
 }
 
-pub fn shutdown(completion: *Completion, function: anytype, fd: posix.fd_t) void {
-    completion.set(function, .shutdown, .{ .socket = fd, .how = .both });
-    local.submit(completion);
-}
-
 pub fn accept(completion: *Completion, function: anytype, fd: posix.fd_t) void {
     completion.set(
         function,
@@ -136,7 +130,7 @@ pub fn tcp(addr: net.IpAddress) !posix.fd_t {
 }
 
 pub fn listen(fd: posix.fd_t, addr: net.IpAddress) !void {
-    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
+    try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, 1);
     var storage: posix.PosixAddress = undefined;
     const addr_len = posix.addressToPosix(&addr, &storage);
     try posix.bind(fd, &storage.any, addr_len);
