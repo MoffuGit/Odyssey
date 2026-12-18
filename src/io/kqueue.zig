@@ -770,6 +770,8 @@ pub const Completion = struct {
         comptime op_tag: meta.Tag(Operation),
         op_data: @FieldType(Operation, @tagName(op_tag)),
     ) void {
+        assert(self.state == .idle);
+
         const TypeErased = struct {
             fn complete(c: *Completion) bool {
                 const res = @field(c.result.?, @tagName(op_tag));
