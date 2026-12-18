@@ -161,27 +161,23 @@ fn run(
     };
 }
 
-fn __stop(_: *io.Completion, res: anyerror!void) bool {
-    res catch unreachable;
+fn __stop(_: *io.Completion, res: anyerror!void) void {
+    res catch return;
 
     scanner.stop();
     profiler.stop();
     io.cancel(&control.cancel_c, __cancel, &control.wakeup_c);
     control.messages.close(global.io);
-
-    return false;
 }
 
-fn __cancel(_: *io.Completion, _: void) bool {
-    return false;
-}
+fn __cancel(_: *io.Completion, _: void) void {}
 
-fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
-    res catch return false;
+fn __wakeup(c: *io.Completion, res: anyerror!void) void {
+    res catch return;
 
     processMessages() catch |err| log.err("Err={}", .{err});
 
-    return true;
+    io.submit(c);
 }
 
 fn processMessages() !void {

@@ -84,9 +84,7 @@ pub fn stop() void {
     io.cancel(&scanner.cancel_c, __cancel, &scanner.waker_c);
 }
 
-fn __cancel(_: *io.Completion, _: void) bool {
-    return false;
-}
+fn __cancel(_: *io.Completion, _: void) void {}
 
 pub fn open(key: Key, abs_path: []const u8) !void {
     const chunks = scanner.chunks.threadSafeAllocator();
@@ -181,8 +179,8 @@ fn taskCallback(s_task: *scheduler.Task) void {
     }
 }
 
-fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
-    res catch return false;
+fn __wakeup(c: *io.Completion, res: anyerror!void) void {
+    res catch return;
 
     const chunks = scanner.chunks.threadSafeAllocator();
 
@@ -215,7 +213,7 @@ fn __wakeup(_: *io.Completion, res: anyerror!void) bool {
         } });
     }
 
-    return true;
+    io.submit(c);
 }
 
 fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {
