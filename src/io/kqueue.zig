@@ -651,10 +651,10 @@ pub const Completion = struct {
                 "{s} operation reached the submissions queueu",
                 .{@tagName(self.operation)},
             ),
-            .machport => |m| {
+            .machport => |*m| {
                 const buffer: []u8 = switch (m.buffer) {
                     .slice => |slice| slice,
-                    .array => |array| @constCast(&array),
+                    .array => |*array| array,
                 };
                 event.* = .{
                     .ident = @intCast(m.port),
@@ -731,7 +731,7 @@ pub const Completion = struct {
             .send => |*data| {
                 const buffer = switch (data.buffer) {
                     .slice => |slice| slice,
-                    .array => |*array| array[0..array.len],
+                    .array => |*array| array,
                 };
 
                 self.result = .{ .send = posix.send(data.socket, buffer) };
