@@ -114,48 +114,43 @@ fn wake() void {
     server.waker.wake() catch |err| log.err("Wake err={}", .{err});
 }
 
-fn __wake(_: *io.Completion, res: anyerror!void) bool {
-    res catch {
+fn __wake(c: *io.Completion, res: anyerror!void) void {
+    if (res) {
+        var iter = server.connections.iterator();
+        while (iter.next()) |connection| {
+            if (connection.state == .terminating and
+                connection.recv_c.state == .idle and
+                connection.send_c.state == .idle)
+            {
+                server.connections.remove(connection);
+                connection.deinit();
+                server.chunks.allocator().destroy(connection);
+            }
+        }
+
+        if (server.state == .stopping and
+            server.accept_c.state == .idle and
+            server.cancel_c.state == .idle and
+            server.connections.is_empty())
+        {
+            posix.close(server.fd);
+            server.state = .stopped;
+
+            var sessions = server.sessions.iterator();
+            while (sessions.next()) |session| session.finished = true;
+        }
+
+        if (server.state == .stopped and server.addr != null) {
+            listen() catch |err| log.err("Listen err={}", .{err});
+        }
+    } else |_| {}
+
+    if (server.state == .stopped) {
         server.waker.deinit();
         server.waker = .noop;
-        return false;
-    };
-
-    var iter = server.connections.iterator();
-    while (iter.next()) |connection| {
-        if (connection.state == .terminating and
-            connection.recv_c.state == .idle and
-            connection.send_c.state == .idle)
-        {
-            server.connections.remove(connection);
-            connection.deinit();
-            server.chunks.allocator().destroy(connection);
-        }
+    } else {
+        io.submit(c);
     }
-
-    if (server.state == .stopping and
-        server.accept_c.state == .idle and
-        server.cancel_c.state == .idle and
-        server.connections.is_empty())
-    {
-        posix.close(server.fd);
-        server.state = .stopped;
-
-        var sessions = server.sessions.iterator();
-        while (sessions.next()) |session| session.finished = true;
-    }
-
-    if (server.state != .stopped) return true;
-
-    if (server.addr != null) {
-        if (listen()) {
-            return true;
-        } else |_| {}
-    }
-
-    server.waker.deinit();
-    server.waker = .noop;
-    return false;
 }
 
 fn listen() !void {
@@ -188,7 +183,6 @@ fn shutdown(connection: *Connection) void {
     };
 
     connection.state = .terminating;
-    wake();
 }
 
 fn accept(fd: posix.fd_t) !*Connection {
@@ -302,98 +296,93 @@ fn attach(connection: *Connection, session: *Session) void {
     connection.send_buffer = &connection.session_key;
 }
 
-fn __cancel(_: *io.Completion, _: void) bool {
+fn __cancel(_: *io.Completion, _: void) void {
     wake();
-
-    return false;
 }
 
-fn __accept(_: *io.Completion, res: anyerror!posix.fd_t) bool {
-    const fd = res catch |err| {
+fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
+    if (res) |fd| {
+        if (server.state == .active) {
+            if (accept(fd)) |connection| {
+                io.recv(
+                    &connection.recv_c,
+                    __recv,
+                    connection.fd,
+                    connection.recv_buffer,
+                );
+            } else |err| {
+                log.err("Accept err={}", .{err});
+                posix.close(fd);
+            }
+        } else {
+            posix.close(fd);
+        }
+    } else |err| {
         if (err != error.Canceled) log.err("Accept err={}", .{err});
-        if (server.state == .active) return true;
-
-        wake();
-        return false;
-    };
-
-    if (server.state != .active) {
-        posix.close(fd);
-        wake();
-        return false;
     }
 
-    const connection = accept(fd) catch |err| {
-        log.err("Accept err={}", .{err});
-        posix.close(fd);
-        return true;
-    };
-
-    io.recv(&connection.recv_c, __recv, connection.fd, connection.recv_buffer);
-
-    return true;
+    if (server.state == .active) io.submit(c);
+    wake();
 }
 
-fn __recv(c: *io.Completion, res: io.RecvError!usize) bool {
+fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
     const connection: *Connection = @fieldParentPtr("recv_c", c);
 
-    if (connection.state == .terminating) {
-        wake();
-        return false;
+    var should_shutdown = false;
+
+    if (connection.state == .open) {
+        if (res) |n| {
+            should_shutdown = n == 0;
+
+            if (!should_shutdown) {
+                connection.recv_size += @intCast(n);
+
+                if (processPayload(connection)) |progress| {
+                    should_shutdown = progress == .end;
+
+                    if (!should_shutdown) {
+                        io.recv(&connection.recv_c, __recv, connection.fd, connection.recv_buffer[connection.recv_size..]);
+
+                        if (connection.send_c.state == .idle and connection.send_buffer.len > 0) {
+                            io.send(&connection.send_c, __send, connection.fd, connection.send_buffer);
+                        }
+                    }
+                } else |err| {
+                    log.err("Process err={}", .{err});
+                    should_shutdown = true;
+                }
+            }
+        } else |err| {
+            log.err("Recv err={}", .{err});
+            should_shutdown = true;
+        }
     }
 
-    const n = res catch |err| {
-        log.err("Recv err={}", .{err});
-        shutdown(connection);
-        return false;
-    };
+    if (should_shutdown) shutdown(connection);
 
-    if (n == 0) {
-        shutdown(connection);
-        return false;
-    }
-
-    connection.recv_size += @intCast(n);
-
-    const progress = processPayload(connection) catch |err| {
-        log.err("Process err={}", .{err});
-        shutdown(connection);
-        return false;
-    };
-
-    if (progress == .end) {
-        shutdown(connection);
-        return false;
-    }
-
-    io.recv(&connection.recv_c, __recv, connection.fd, connection.recv_buffer[connection.recv_size..]);
-
-    if (connection.send_c.state == .idle and connection.send_buffer.len > 0) {
-        io.send(&connection.send_c, __send, connection.fd, connection.send_buffer);
-    }
-
-    return false;
+    wake();
 }
 
-fn __send(c: *io.Completion, res: io.SendError!usize) bool {
+fn __send(c: *io.Completion, res: io.SendError!usize) void {
     const connection: *Connection = @fieldParentPtr("send_c", c);
 
-    if (connection.state == .terminating) {
-        wake();
-        return false;
+    if (connection.state == .open) {
+        if (res) |n| {
+            connection.send_buffer = connection.send_buffer[n..];
+
+            if (connection.send_buffer.len > 0) io.send(
+                &connection.send_c,
+                __send,
+                connection.fd,
+                connection.send_buffer,
+            );
+        } else |err| {
+            log.err("Send err={}", .{err});
+            shutdown(connection);
+        }
     }
 
-    const n = res catch |err| {
-        log.err("Send err={}", .{err});
-        shutdown(connection);
-        return false;
-    };
-
-    connection.send_buffer = connection.send_buffer[n..];
-
-    if (connection.send_buffer.len > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer);
-
-    return false;
+    wake();
 }
 
 const Connection = struct {
