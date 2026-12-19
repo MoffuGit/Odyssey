@@ -14,6 +14,7 @@ pub const profiler_session_name_max = 256;
 pub const profiler_thread_name_max = 64;
 
 pub const profiler_client_quit_ms = 1000;
+pub const profiler_handshake_timeout_ms = 3000;
 pub const profiler_tcp_keepidle_s = 5;
 pub const profiler_tcp_keepintvl_s = 2;
 pub const profiler_tcp_keepcnt = 3;

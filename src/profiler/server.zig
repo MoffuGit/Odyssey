@@ -34,8 +34,7 @@ const Server = struct {
     state: State,
     connections: DoublyLinkedList(Connection),
 
-    sessions: HashTable(u64, Session, Session.Context),
-    next_session: u64,
+    sessions: HashTable(common.SessionKey, Session, Session.Context),
 };
 
 const State = enum {
@@ -56,7 +55,6 @@ pub fn init() !void {
         .wake_c = .noop,
         .connections = .empty,
         .sessions = undefined,
-        .next_session = 1,
     };
     errdefer server.chunks.deinit();
 
@@ -104,7 +102,7 @@ pub fn stop() void {
 
     var iter = server.connections.iterator();
     while (iter.next()) |connection| {
-        if (connection.state == .open) shutdown(connection);
+        if (connection.state != .terminating) shutdown(connection);
     }
 
     wake();
@@ -120,7 +118,9 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         while (iter.next()) |connection| {
             if (connection.state == .terminating and
                 connection.recv_c.state == .idle and
-                connection.send_c.state == .idle)
+                connection.send_c.state == .idle and
+                connection.deadline_c.state == .idle and
+                connection.disarm_c.state == .idle)
             {
                 server.connections.remove(connection);
                 connection.deinit();
@@ -171,12 +171,16 @@ fn listen() !void {
 }
 
 fn shutdown(connection: *Connection) void {
-    assert(connection.state == .open);
+    assert(connection.state != .terminating);
 
-    if (server.sessions.get(connection.session)) |session| {
+    if (connection.session) |session| {
         if (session.connection == connection) session.connection = null;
     }
-    connection.session = 0;
+    connection.session = null;
+
+    if (connection.deadline_c.state != .idle and connection.disarm_c.state == .idle) {
+        io.cancel(&connection.disarm_c, __cancel, &connection.deadline_c);
+    }
 
     posix.shutdown(connection.fd, posix.SHUT.RDWR) catch |err| {
         if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
@@ -198,11 +202,13 @@ fn accept(fd: posix.fd_t) !*Connection {
         .state = .open,
         .recv_c = .noop,
         .send_c = .noop,
+        .deadline_c = .noop,
+        .disarm_c = .noop,
         .recv_buffer = try global.gpa.alloc(u8, profiler_message_size_max),
         .recv_size = 0,
-        .session_key = undefined,
+        .reply = undefined,
         .send_buffer = &.{},
-        .session = 0,
+        .session = null,
     };
 
     server.connections.append(connection);
@@ -217,7 +223,9 @@ fn processPayload(connection: *Connection) !enum { more, end } {
         const available = connection.recv_buffer[offset..connection.recv_size];
         if (available.len < common.header_size) break;
 
-        const header = mem.bytesToValue(common.Header, available[0..common.header_size]);
+        var reader: Io.Reader = .fixed(available[0..common.header_size]);
+        var header: common.Header = undefined;
+        try serde.deserialize(&reader, common.Header, &header, .failing);
         if (header.payload_size > profiler_message_size_max - common.header_size) {
             return error.PayloadTooLarge;
         }
@@ -227,53 +235,77 @@ fn processPayload(connection: *Connection) !enum { more, end } {
 
         const body = available[common.header_size..packet_size];
 
-        if (header.session == 0) {
-            if (header.session_end) return error.UnexpectedEnd;
-            if (connection.session != 0) return error.SessionAlreadyStarted;
+        switch (header.payload_kind) {
+            .initial => {
+                if (connection.session != null) return error.UnexpectedFrame;
 
-            const session = try server.chunks.allocator().create(Session);
-            session.* = .{ .key = server.next_session, .connection = null, .finished = false };
-            server.sessions.insert(session.key, session);
-            server.next_session += 1;
-
-            const key = session.key;
-
-            log.debug("session start key={d} name={s}", .{ key, body });
-
-            attach(connection, session);
-        } else {
-            const session = server.sessions.get(header.session) orelse return error.UnknownSession;
-            if (session.finished) return error.SessionFinished;
-            if (connection.session == 0) attach(connection, session);
-            if (connection.session != header.session) return error.SessionMismatch;
-
-            var reader: Io.Reader = .fixed(body);
-            while (reader.bufferedLen() > 0) {
                 const t_arena = global.tarena();
                 defer global.treset();
 
-                var msg: common.Message = undefined;
-                try serde.deserialize(&reader, common.Message, &msg, t_arena);
+                if (body.len < 6 or !mem.eql(u8, body[0..4], &common.magic)) return error.BadMagic;
+                if (mem.readInt(u16, body[4..6], .little) != common.version) return error.VersionMismatch;
 
-                switch (msg.event) {
-                    .enter_zone => |zone| log.debug(
-                        "msg id={d} thread={d} ts={d} enter_zone scope={s} module={s} file={s} fn={s} str={s}",
-                        .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds, zone.scope, zone.module, zone.file, zone.fn_name, zone.str },
-                    ),
-                    .leave_zone => log.debug(
-                        "msg id={d} thread={d} ts={d} leave_zone",
-                        .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds },
-                    ),
-                    .mark_frame => log.debug("frame mark", .{}),
-                    .thread_name => |str| log.debug("thread name: {s}", .{str}),
+                if (body.len > common.initial_size_max) return error.Malformed;
+
+                reader = .fixed(body);
+                var msg: common.Initial = undefined;
+                try serde.deserialize(&reader, common.Initial, &msg, t_arena);
+
+                const session = try server.chunks.allocator().create(Session);
+                session.* = .{ .key = undefined, .connection = null, .finished = false };
+
+                while (true) {
+                    global.io.random(&session.key);
+                    if (!mem.eql(u8, &session.key, &common.no_session) and
+                        server.sessions.get(session.key) == null) break;
                 }
-            }
+                server.sessions.insert(session.key, session);
 
-            if (header.session_end) {
-                session.finished = true;
-                log.debug("session end key={d}", .{session.key});
-                return .end;
-            }
+                log.debug("session start key={x} name={s}", .{ &session.key, msg.name });
+
+                attach(connection, session);
+
+                var writer: Io.Writer = .fixed(&connection.reply);
+                serde.serialize(&writer, common.Reply, .{ .status = .welcome, .session = session.key }) catch unreachable;
+                connection.send_buffer = &connection.reply;
+            },
+            .data, .end => {
+                const session = connection.session orelse attach: {
+                    const session = server.sessions.get(header.session) orelse return error.UnknownSession;
+                    if (session.finished) return error.SessionFinished;
+                    attach(connection, session);
+                    break :attach session;
+                };
+                if (!mem.eql(u8, &header.session, &session.key)) return error.SessionMismatch;
+
+                reader = .fixed(body);
+                while (reader.bufferedLen() > 0) {
+                    const t_arena = global.tarena();
+                    defer global.treset();
+
+                    var msg: common.Message = undefined;
+                    try serde.deserialize(&reader, common.Message, &msg, t_arena);
+
+                    switch (msg.event) {
+                        .enter_zone => |zone| log.debug(
+                            "msg id={d} thread={d} ts={d} enter_zone scope={s} module={s} file={s} fn={s} str={s}",
+                            .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds, zone.scope, zone.module, zone.file, zone.fn_name, zone.str },
+                        ),
+                        .leave_zone => log.debug(
+                            "msg id={d} thread={d} ts={d} leave_zone",
+                            .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds },
+                        ),
+                        .mark_frame => log.debug("frame mark", .{}),
+                        .thread_name => |str| log.debug("thread name: {s}", .{str}),
+                    }
+                }
+
+                if (header.payload_kind == .end) {
+                    session.finished = true;
+                    log.debug("session end key={x}", .{&session.key});
+                    return .end;
+                }
+            },
         }
 
         offset += packet_size;
@@ -290,10 +322,11 @@ fn attach(connection: *Connection, session: *Session) void {
     if (session.connection) |previous| shutdown(previous);
 
     session.connection = connection;
-    connection.session = session.key;
+    connection.session = session;
 
-    connection.session_key = mem.toBytes(common.SessionKey{ .key = session.key });
-    connection.send_buffer = &connection.session_key;
+    if (connection.deadline_c.state != .idle and connection.disarm_c.state == .idle) {
+        io.cancel(&connection.disarm_c, __cancel, &connection.deadline_c);
+    }
 }
 
 fn __cancel(_: *io.Completion, _: void) void {
@@ -304,6 +337,7 @@ fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
     if (res) |fd| {
         if (server.state == .active) {
             if (accept(fd)) |connection| {
+                io.timer(&connection.deadline_c, __deadline, constants.profiler_handshake_timeout_ms);
                 io.recv(
                     &connection.recv_c,
                     __recv,
@@ -322,6 +356,19 @@ fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
     }
 
     if (server.state == .active) io.submit(c);
+    wake();
+}
+
+fn __deadline(c: *io.Completion, res: anyerror!void) void {
+    const connection: *Connection = @fieldParentPtr("deadline_c", c);
+
+    if (res) {
+        if (connection.state == .open and connection.session == null) {
+            log.warn("Handshake timed out", .{});
+            shutdown(connection);
+        }
+    } else |_| {}
+
     wake();
 }
 
@@ -349,7 +396,25 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
                     }
                 } else |err| {
                     log.err("Process err={}", .{err});
-                    should_shutdown = true;
+
+                    if (err == error.BadMagic or connection.session != null) {
+                        should_shutdown = true;
+                    } else {
+                        const status: common.Reply.Status = switch (err) {
+                            error.VersionMismatch => .version_mismatch,
+                            error.UnknownSession => .unknown_session,
+                            error.SessionFinished => .session_finished,
+                            else => .malformed,
+                        };
+                        log.warn("Reject status={s}", .{@tagName(status)});
+
+                        var writer: Io.Writer = .fixed(&connection.reply);
+                        serde.serialize(&writer, common.Reply, .{ .status = status, .session = common.no_session }) catch unreachable;
+                        connection.send_buffer = &connection.reply;
+                        connection.state = .closing;
+
+                        io.send(&connection.send_c, __send, connection.fd, connection.send_buffer);
+                    }
                 }
             }
         } else |err| {
@@ -366,16 +431,15 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
 fn __send(c: *io.Completion, res: io.SendError!usize) void {
     const connection: *Connection = @fieldParentPtr("send_c", c);
 
-    if (connection.state == .open) {
+    if (connection.state != .terminating) {
         if (res) |n| {
             connection.send_buffer = connection.send_buffer[n..];
 
-            if (connection.send_buffer.len > 0) io.send(
-                &connection.send_c,
-                __send,
-                connection.fd,
-                connection.send_buffer,
-            );
+            if (connection.send_buffer.len > 0) {
+                io.send(&connection.send_c, __send, connection.fd, connection.send_buffer);
+            } else if (connection.state == .closing) {
+                shutdown(connection);
+            }
         } else |err| {
             log.err("Send err={}", .{err});
             shutdown(connection);
@@ -389,14 +453,16 @@ const Connection = struct {
     next: ?*Connection = null,
     prev: ?*Connection = null,
     fd: posix.fd_t,
-    state: enum { open, terminating },
+    state: enum { open, closing, terminating },
     recv_c: io.Completion,
     send_c: io.Completion,
+    deadline_c: io.Completion,
+    disarm_c: io.Completion,
     recv_buffer: []u8,
     recv_size: u32,
-    session_key: [@sizeOf(common.SessionKey)]u8,
+    reply: [common.reply_size]u8,
     send_buffer: []const u8,
-    session: u64,
+    session: ?*Session,
 
     pub fn deinit(self: *Connection) void {
         posix.close(self.fd);
@@ -407,17 +473,17 @@ const Connection = struct {
 const Session = struct {
     next: ?*Session = null,
     prev: ?*Session = null,
-    key: u64,
+    key: common.SessionKey,
     connection: ?*Connection,
     finished: bool,
 
     const Context = struct {
-        pub fn hash(_: Context, key: u64) u64 {
-            return key;
+        pub fn hash(_: Context, key: common.SessionKey) u64 {
+            return mem.readInt(u64, key[0..8], .little);
         }
 
-        pub fn eql(_: Context, key: u64, session: *const Session) bool {
-            return key == session.key;
+        pub fn eql(_: Context, key: common.SessionKey, session: *const Session) bool {
+            return mem.eql(u8, &key, &session.key);
         }
     };
 };

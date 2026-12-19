@@ -4,8 +4,7 @@ const Timestamp = Io.Timestamp;
 
 const constants = @import("../constants.zig");
 const posix = @import("../io.zig").posix;
-
-pub const header_size = @sizeOf(Header);
+const serde = @import("../serde.zig");
 
 pub fn setSocketOptions(fd: posix.fd_t) !void {
     try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, 1);
@@ -14,6 +13,51 @@ pub fn setSocketOptions(fd: posix.fd_t) !void {
     try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPALIVE, constants.profiler_tcp_keepidle_s);
     try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPINTVL, constants.profiler_tcp_keepintvl_s);
     try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, constants.profiler_tcp_keepcnt);
+}
+
+pub const magic = "ODYP".*;
+pub const version: u16 = 1;
+
+pub const SessionKey = [16]u8;
+pub const no_session: SessionKey = @splat(0);
+pub const Header = struct {
+    payload_kind: PayloadKind,
+    session: SessionKey,
+    payload_size: u32,
+};
+
+pub const header_size = 1 + @sizeOf(SessionKey) + 4;
+
+pub const PayloadKind = enum(u8) {
+    initial,
+    data,
+    end,
+};
+
+pub const Initial = struct {
+    magic: [4]u8,
+    version: u16,
+    name: []const u8,
+};
+
+pub const Reply = struct {
+    status: Status,
+    session: SessionKey,
+
+    pub const Status = enum(u8) {
+        welcome,
+        version_mismatch,
+        unknown_session,
+        session_finished,
+        malformed,
+    };
+};
+
+pub const reply_size = 1 + @sizeOf(SessionKey);
+pub const initial_size_max = 512;
+
+comptime {
+    std.debug.assert(@sizeOf(Initial) + 8 + constants.profiler_session_name_max <= initial_size_max);
 }
 
 pub const Message = struct {
@@ -34,14 +78,4 @@ pub const Event = union(enum) {
         scope: []const u8,
     },
     leave_zone,
-};
-
-pub const SessionKey = struct {
-    key: u64,
-};
-
-pub const Header = struct {
-    payload_size: usize,
-    session: u64,
-    session_end: bool,
 };

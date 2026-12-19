@@ -47,19 +47,19 @@ const Profiler = struct {
     session_name_buffer: [session_name_max]u8,
 
     state: State,
-    key: u64,
+    key: ?common.SessionKey,
     addr: net.IpAddress,
     fd: posix.fd_t,
     backoff_ms: u64,
     link_c: io.Completion,
     recv_c: io.Completion,
     send_c: io.Completion,
-    recv_buffer: [@sizeOf(common.SessionKey)]u8,
+    recv_buffer: [common.reply_size]u8,
+    recv_size: usize,
 
-    buffers: [2][]u8,
-    tick: u1,
-    fixed: heap.FixedBufferAllocator,
-    sending: []const u8,
+    buffer: []u8,
+    filled: usize,
+    sending: usize,
 
     threads: atomic.Value(?*Thread),
     drain_next: ?*Thread,
@@ -107,7 +107,7 @@ pub fn init() !void {
         .session_name = null,
         .session_name_buffer = undefined,
         .state = .idle,
-        .key = 0,
+        .key = null,
         .addr = undefined,
         .fd = undefined,
         .backoff_ms = backoff_min_ms,
@@ -115,10 +115,10 @@ pub fn init() !void {
         .recv_c = .noop,
         .send_c = .noop,
         .recv_buffer = undefined,
-        .buffers = undefined,
-        .tick = 0,
-        .fixed = undefined,
-        .sending = &.{},
+        .recv_size = 0,
+        .buffer = undefined,
+        .filled = 0,
+        .sending = 0,
         .threads = .init(null),
         .drain_next = null,
         .next_thread_id = .init(0),
@@ -126,10 +126,7 @@ pub fn init() !void {
     errdefer profiler.arena.deinit();
 
     const arena = profiler.arena.allocator();
-    for (&profiler.buffers) |*buffer| {
-        buffer.* = try arena.alloc(u8, profiler_message_size_max);
-    }
-    profiler.fixed = .init(payload());
+    profiler.buffer = try arena.alloc(u8, profiler_message_size_max);
     profiler.commands = try .init(cmd_queue_size, arena);
 
     var started: Io.Event = .unset;
@@ -246,7 +243,7 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
 
                 switch (profiler.state) {
                     .starting => |*start| start.cancelled = true,
-                    else => if (profiler.key != 0) recording.store(false, .release),
+                    else => if (profiler.key != null) recording.store(false, .release),
                 }
             }
         } else |_| {}
@@ -264,9 +261,9 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                     backoff();
                 } else {
                     recording.store(false, .release);
-                    profiler.key = 0;
-                    profiler.fixed.reset();
-                    profiler.sending = &.{};
+                    profiler.key = null;
+                    profiler.filled = 0;
+                    profiler.sending = 0;
                     profiler.state = .idle;
                 }
             }
@@ -275,7 +272,7 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
     }
 
     switch (profiler.state) {
-        .idle => if (profiler.key != 0 or profiler.session_name != null) connect(),
+        .idle => if (profiler.key != null or profiler.session_name != null) connect(),
         .backoff, .connecting, .starting, .stopping, .terminating => {},
         .recording => if (recording.load(.monotonic)) {
             _ = drain();
@@ -285,31 +282,27 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
     }
 
     if (connected() and profiler.send_c.state == .idle) {
-        const filled = profiler.fixed.end_index;
         const end = profiler.state == .stopping;
 
-        if (profiler.sending.len == 0 and (filled > 0 or end)) {
-            const buffer = profiler.buffers[profiler.tick];
-            const header: common.Header = .{
-                .payload_size = filled,
-                .session = profiler.key,
-                .session_end = end,
-            };
-            @memcpy(buffer[0..common.header_size], mem.asBytes(&header));
+        if (profiler.sending == 0 and (profiler.filled > 0 or end)) {
+            var writer: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+            serde.serialize(&writer, common.Header, .{
+                .payload_kind = if (end) .end else .data,
+                .session = profiler.key.?,
+                .payload_size = @intCast(profiler.filled),
+            }) catch unreachable;
 
-            profiler.sending = buffer[0 .. common.header_size + filled];
-            profiler.tick +%= 1;
-            profiler.fixed = .init(payload());
+            profiler.sending = common.header_size + profiler.filled;
         }
 
-        if (profiler.sending.len > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.sending);
+        if (profiler.sending > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.buffer[0..profiler.sending]);
     }
 
     var stop = false;
 
     if (profiler.quitting) {
         if (profiler.state == .idle) stop = true;
-        if (profiler.state == .backoff and profiler.key == 0) stop = true;
+        if (profiler.state == .backoff and profiler.key == null) stop = true;
     }
 
     if (stop) io.stop();
@@ -343,6 +336,7 @@ fn connect() void {
         return;
     };
 
+    profiler.recv_size = 0;
     profiler.state = .connecting;
     io.connect(&profiler.link_c, __connect, profiler.fd, profiler.addr);
 }
@@ -371,12 +365,35 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
     assert(profiler.state == .connecting);
 
     if (res) {
-        if (profiler.key != 0) {
+        if (profiler.key) |key| {
+            if (profiler.sending == 0) {
+                var writer: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+                serde.serialize(&writer, common.Header, .{
+                    .payload_kind = .data,
+                    .session = key,
+                    .payload_size = @intCast(profiler.filled),
+                }) catch unreachable;
+
+                profiler.sending = common.header_size + profiler.filled;
+            }
             profiler.state = .recording;
         } else if (profiler.session_name) |name| {
-            profiler.sending = &.{};
-            profiler.fixed.reset();
-            _ = profiler.fixed.allocator().dupe(u8, name) catch unreachable;
+            var body: Io.Writer = .fixed(profiler.buffer[common.header_size..]);
+            serde.serialize(&body, common.Initial, .{
+                .magic = common.magic,
+                .version = common.version,
+                .name = name,
+            }) catch unreachable;
+
+            var header: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+            serde.serialize(&header, common.Header, .{
+                .payload_kind = .initial,
+                .session = common.no_session,
+                .payload_size = @intCast(body.end),
+            }) catch unreachable;
+
+            profiler.filled = 0;
+            profiler.sending = common.header_size + body.end;
             profiler.state = .{ .starting = .{ .cancelled = false } };
         } else {
             profiler.state = .{ .terminating = .{ .retry = false } };
@@ -392,42 +409,72 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
     wake();
 }
 
-fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
+fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
     if (profiler.state != .terminating) {
         if (res) |n| {
             if (n == 0) {
                 terminate(.{ .retry = profiler.state == .starting });
             } else {
-                profiler.backoff_ms = backoff_min_ms;
+                profiler.recv_size += n;
 
-                const rest = c.operation.recv.buffer.slice[n..];
+                if (profiler.recv_size == common.reply_size) handled: {
+                    profiler.recv_size = 0;
 
-                if (rest.len > 0) {
-                    io.recv(c, __recv, profiler.fd, rest);
-                } else {
-                    switch (profiler.state) {
-                        .starting => |start| {
-                            profiler.key = mem.bytesToValue(common.SessionKey, &profiler.recv_buffer).key;
+                    var reader: Io.Reader = .fixed(&profiler.recv_buffer);
+                    var reply: common.Reply = undefined;
+                    serde.deserialize(&reader, common.Reply, &reply, .failing) catch |err| {
+                        log.err("Reply err={}", .{err});
+                        terminate(.{ .retry = false });
+                        break :handled;
+                    };
+
+                    switch (reply.status) {
+                        .welcome => {
+                            const start = switch (profiler.state) {
+                                .starting => |start| start,
+                                else => {
+                                    log.err("Unexpected welcome", .{});
+                                    terminate(.{ .retry = false });
+                                    break :handled;
+                                },
+                            };
+
+                            profiler.backoff_ms = backoff_min_ms;
+                            profiler.key = reply.session;
+                            discard();
 
                             if (start.cancelled) {
                                 profiler.state = .stopping;
-                            } else {
-                                discard();
-
-                                var it = profiler.threads.load(.acquire);
-                                while (it) |t| : (it = t.next) {
-                                    const len = t.name_len.load(.acquire);
-                                    if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
-                                }
-
-                                profiler.state = .recording;
-                                recording.store(true, .release);
+                                break :handled;
                             }
-                        },
-                        else => {},
-                    }
 
-                    io.recv(&profiler.recv_c, __recv, profiler.fd, &profiler.recv_buffer);
+                            var it = profiler.threads.load(.acquire);
+                            while (it) |t| : (it = t.next) {
+                                const len = t.name_len.load(.acquire);
+                                if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
+                            }
+
+                            profiler.state = .recording;
+                            recording.store(true, .release);
+                        },
+                        .unknown_session, .session_finished => {
+                            log.warn("Session rejected status={s}", .{@tagName(reply.status)});
+                            recording.store(false, .release);
+                            profiler.key = null;
+                            profiler.sending = 0;
+                            discard();
+                            terminate(.{ .retry = true });
+                        },
+                        .version_mismatch, .malformed => {
+                            log.err("Server rejected the profiler status={s} version={d}", .{ @tagName(reply.status), common.version });
+                            profiler.session_name = null;
+                            terminate(.{ .retry = false });
+                        },
+                    }
+                }
+
+                if (profiler.state != .terminating) {
+                    io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer[profiler.recv_size..]);
                 }
             }
         } else |err| {
@@ -447,11 +494,20 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const header = mem.bytesToValue(common.Header, profiler.sending[0..common.header_size]);
+                const kind: common.PayloadKind = @fromBackingInt(@intCast(profiler.buffer[0]));
 
-                profiler.sending = &.{};
+                if (kind == .initial) {
+                    profiler.sending = 0;
+                    return wake();
+                }
 
-                if (header.session_end) terminate(.{ .retry = false });
+                const sent = profiler.sending - common.header_size;
+                const events = profiler.buffer[common.header_size..];
+                mem.copyForwards(u8, events[0 .. profiler.filled - sent], events[sent..profiler.filled]);
+                profiler.filled -= sent;
+                profiler.sending = 0;
+
+                if (kind == .end) terminate(.{ .retry = false });
             }
         } else |err| {
             log.err("Send err={}", .{err});
@@ -475,19 +531,15 @@ fn clientSocket() !posix.fd_t {
     return fd;
 }
 
-fn payload() []u8 {
-    return profiler.buffers[profiler.tick][common.header_size..];
-}
-
 fn appendEvent(thread_id: u64, evt: common.Event) bool {
-    var writer: Io.Writer = .fixed(profiler.fixed.buffer[profiler.fixed.end_index..]);
+    var writer: Io.Writer = .fixed(profiler.buffer[common.header_size + profiler.filled ..]);
     serde.serialize(&writer, common.Message, .{
         .id = 0,
         .thread_id = thread_id,
         .timestamp = .now(global.io, .awake),
         .event = evt,
     }) catch return false;
-    profiler.fixed.end_index += writer.end;
+    profiler.filled += writer.end;
     return true;
 }
 
@@ -495,7 +547,8 @@ fn drain() bool {
     const head = profiler.threads.load(.acquire) orelse return true;
     const first = profiler.drain_next orelse head;
 
-    const allocator = profiler.fixed.allocator();
+    var free: heap.FixedBufferAllocator = .init(profiler.buffer[common.header_size + profiler.filled ..]);
+    const allocator = free.allocator();
     var emptied = true;
 
     var curr = first;
@@ -512,16 +565,18 @@ fn drain() bool {
     }
 
     profiler.drain_next = curr;
+    profiler.filled += free.end_index;
 
     return emptied;
 }
 
 fn discard() void {
+    var free: heap.FixedBufferAllocator = .init(profiler.buffer[common.header_size..]);
     var it = profiler.threads.load(.acquire);
     while (it) |t| : (it = t.next) {
-        _ = t.queue.pop(profiler.fixed.allocator(), global.io) catch {};
+        _ = t.queue.pop(free.allocator(), global.io) catch {};
     }
-    profiler.fixed.reset();
+    profiler.filled = 0;
 }
 
 fn pushMsg(evt: common.Event) void {
