@@ -20,32 +20,34 @@ pub const version: u16 = 1;
 
 pub const SessionKey = [16]u8;
 pub const no_session: SessionKey = @splat(0);
+pub const reply_size = serde.encodedSize(Reply);
+pub const header_size = serde.encodedSize(Header);
+pub const initial_size_max = 512;
+
 pub const Header = struct {
+    magic: [4]u8,
+    version: u16,
     payload_kind: PayloadKind,
     session: SessionKey,
     payload_size: u32,
 };
 
-pub const header_size = 1 + @sizeOf(SessionKey) + 4;
-
 pub const PayloadKind = enum(u8) {
     initial,
     data,
     end,
+    reply,
 };
 
 pub const Initial = struct {
-    magic: [4]u8,
-    version: u16,
     name: []const u8,
 };
 
 pub const Reply = struct {
     status: Status,
-    session: SessionKey,
 
     pub const Status = enum(u8) {
-        welcome,
+        ok,
         version_mismatch,
         unknown_session,
         session_finished,
@@ -53,11 +55,31 @@ pub const Reply = struct {
     };
 };
 
-pub const reply_size = 1 + @sizeOf(SessionKey);
-pub const initial_size_max = 512;
+pub fn putHeader(buffer: []u8, payload_kind: PayloadKind, session: SessionKey, payload_size: usize) void {
+    var writer: Io.Writer = .fixed(buffer[0..header_size]);
+    serde.serialize(&writer, Header, .{
+        .magic = magic,
+        .version = version,
+        .payload_kind = payload_kind,
+        .session = session,
+        .payload_size = @intCast(payload_size),
+    }) catch unreachable;
+}
 
-comptime {
-    std.debug.assert(@sizeOf(Initial) + 8 + constants.profiler_session_name_max <= initial_size_max);
+pub fn getHeader(buffer: []const u8) !Header {
+    std.debug.assert(buffer.len >= header_size);
+
+    var reader: Io.Reader = .fixed(buffer[0..header_size]);
+    var header: Header = undefined;
+    try serde.deserialize(&reader, Header, &header, .failing);
+
+    if (!std.mem.eql(u8, &header.magic, &magic)) return error.BadMagic;
+    if (header.version != version) return error.VersionMismatch;
+    if (header.payload_size > constants.profiler_message_size_max - header_size) {
+        return error.PayloadTooLarge;
+    }
+
+    return header;
 }
 
 pub const Message = struct {

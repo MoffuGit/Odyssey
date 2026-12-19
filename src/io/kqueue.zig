@@ -945,13 +945,15 @@ pub const Waker = struct {
         }
     }
 
-    pub fn deinit(self: *const Waker) void {
+    pub fn deinit(self: *Waker) void {
         if (self.port == system.MACH.PORT.NULL) return;
 
         _ = posix.mach.mach_port_destroy(
             posix.system.mach_task_self(),
             self.port,
         );
+
+        self.* = .noop;
     }
 };
 
