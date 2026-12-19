@@ -8,6 +8,27 @@ const global = @import("global.zig");
 
 const log = std.log.scoped(.serde);
 
+pub fn encodedSize(comptime T: type) usize {
+    return switch (@typeInfo(T)) {
+        .void => 0,
+        .bool => 1,
+        .float => switch (T) {
+            f32 => 4,
+            f64 => 8,
+            else => unreachable,
+        },
+        .int => if (T == usize) 8 else @divExact(@bitSizeOf(math.ByteAlignedInt(T)), 8),
+        .array => |array| array.len * encodedSize(array.child),
+        .@"struct" => |@"struct"| size: {
+            var size: usize = 0;
+            for (@"struct".field_types) |F| size += encodedSize(F);
+            break :size size;
+        },
+        .@"enum" => |@"enum"| encodedSize(if (@"enum".tag_type == usize) u64 else @"enum".tag_type),
+        else => @compileError(@typeName(T) ++ " has no fixed encoded size"),
+    };
+}
+
 pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
     switch (@typeInfo(T)) {
         .void => {},
