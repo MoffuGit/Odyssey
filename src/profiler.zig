@@ -57,9 +57,9 @@ const Profiler = struct {
     recv_buffer: [common.reply_size]u8,
     recv_size: usize,
 
-    buffer: []u8,
+    send_buffer: []u8,
     filled: usize,
-    sending: usize,
+    send_size: usize,
 
     threads: atomic.Value(?*Thread),
     drain_next: ?*Thread,
@@ -116,9 +116,9 @@ pub fn init() !void {
         .send_c = .noop,
         .recv_buffer = undefined,
         .recv_size = 0,
-        .buffer = undefined,
+        .send_buffer = undefined,
         .filled = 0,
-        .sending = 0,
+        .send_size = 0,
         .threads = .init(null),
         .drain_next = null,
         .next_thread_id = .init(0),
@@ -126,7 +126,7 @@ pub fn init() !void {
     errdefer profiler.arena.deinit();
 
     const arena = profiler.arena.allocator();
-    profiler.buffer = try arena.alloc(u8, profiler_message_size_max);
+    profiler.send_buffer = try arena.alloc(u8, profiler_message_size_max);
     profiler.commands = try .init(cmd_queue_size, arena);
 
     var started: Io.Event = .unset;
@@ -263,7 +263,7 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                     recording.store(false, .release);
                     profiler.key = null;
                     profiler.filled = 0;
-                    profiler.sending = 0;
+                    profiler.send_size = 0;
                     profiler.state = .idle;
                 }
             }
@@ -284,18 +284,18 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
     if (connected() and profiler.send_c.state == .idle) {
         const end = profiler.state == .stopping;
 
-        if (profiler.sending == 0 and (profiler.filled > 0 or end)) {
-            var writer: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+        if (profiler.send_size == 0 and (profiler.filled > 0 or end)) {
+            var writer: Io.Writer = .fixed(profiler.send_buffer[0..common.header_size]);
             serde.serialize(&writer, common.Header, .{
                 .payload_kind = if (end) .end else .data,
                 .session = profiler.key.?,
                 .payload_size = @intCast(profiler.filled),
             }) catch unreachable;
 
-            profiler.sending = common.header_size + profiler.filled;
+            profiler.send_size = common.header_size + profiler.filled;
         }
 
-        if (profiler.sending > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.buffer[0..profiler.sending]);
+        if (profiler.send_size > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.send_buffer[0..profiler.send_size]);
     }
 
     var stop = false;
@@ -330,7 +330,7 @@ fn terminate(close: Close) void {
 }
 
 fn connect() void {
-    profiler.fd = clientSocket() catch |err| {
+    profiler.fd = socket() catch |err| {
         log.err("Socket err={}", .{err});
         backoff();
         return;
@@ -366,26 +366,26 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
 
     if (res) {
         if (profiler.key) |key| {
-            if (profiler.sending == 0) {
-                var writer: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+            if (profiler.send_size == 0) {
+                var writer: Io.Writer = .fixed(profiler.send_buffer[0..common.header_size]);
                 serde.serialize(&writer, common.Header, .{
                     .payload_kind = .data,
                     .session = key,
                     .payload_size = @intCast(profiler.filled),
                 }) catch unreachable;
 
-                profiler.sending = common.header_size + profiler.filled;
+                profiler.send_size = common.header_size + profiler.filled;
             }
             profiler.state = .recording;
         } else if (profiler.session_name) |name| {
-            var body: Io.Writer = .fixed(profiler.buffer[common.header_size..]);
+            var body: Io.Writer = .fixed(profiler.send_buffer[common.header_size..]);
             serde.serialize(&body, common.Initial, .{
                 .magic = common.magic,
                 .version = common.version,
                 .name = name,
             }) catch unreachable;
 
-            var header: Io.Writer = .fixed(profiler.buffer[0..common.header_size]);
+            var header: Io.Writer = .fixed(profiler.send_buffer[0..common.header_size]);
             serde.serialize(&header, common.Header, .{
                 .payload_kind = .initial,
                 .session = common.no_session,
@@ -393,7 +393,7 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
             }) catch unreachable;
 
             profiler.filled = 0;
-            profiler.sending = common.header_size + body.end;
+            profiler.send_size = common.header_size + body.end;
             profiler.state = .{ .starting = .{ .cancelled = false } };
         } else {
             profiler.state = .{ .terminating = .{ .retry = false } };
@@ -461,7 +461,7 @@ fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
                             log.warn("Session rejected status={s}", .{@tagName(reply.status)});
                             recording.store(false, .release);
                             profiler.key = null;
-                            profiler.sending = 0;
+                            profiler.send_size = 0;
                             discard();
                             terminate(.{ .retry = true });
                         },
@@ -494,18 +494,18 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const kind: common.PayloadKind = @fromBackingInt(@intCast(profiler.buffer[0]));
+                const kind: common.PayloadKind = @fromBackingInt(@intCast(profiler.send_buffer[0]));
 
                 if (kind == .initial) {
-                    profiler.sending = 0;
+                    profiler.send_size = 0;
                     return wake();
                 }
 
-                const sent = profiler.sending - common.header_size;
-                const events = profiler.buffer[common.header_size..];
+                const sent = profiler.send_size - common.header_size;
+                const events = profiler.send_buffer[common.header_size..];
                 mem.copyForwards(u8, events[0 .. profiler.filled - sent], events[sent..profiler.filled]);
                 profiler.filled -= sent;
-                profiler.sending = 0;
+                profiler.send_size = 0;
 
                 if (kind == .end) terminate(.{ .retry = false });
             }
@@ -518,7 +518,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
     wake();
 }
 
-fn clientSocket() !posix.fd_t {
+fn socket() !posix.fd_t {
     const fd = try posix.socket(
         posix.posixAddressFamily(&profiler.addr),
         posix.SOCK.NONBLOCK | posix.SOCK.STREAM | posix.SOCK.CLOEXEC,
@@ -532,7 +532,7 @@ fn clientSocket() !posix.fd_t {
 }
 
 fn appendEvent(thread_id: u64, evt: common.Event) bool {
-    var writer: Io.Writer = .fixed(profiler.buffer[common.header_size + profiler.filled ..]);
+    var writer: Io.Writer = .fixed(profiler.send_buffer[common.header_size + profiler.filled ..]);
     serde.serialize(&writer, common.Message, .{
         .id = 0,
         .thread_id = thread_id,
@@ -547,7 +547,7 @@ fn drain() bool {
     const head = profiler.threads.load(.acquire) orelse return true;
     const first = profiler.drain_next orelse head;
 
-    var free: heap.FixedBufferAllocator = .init(profiler.buffer[common.header_size + profiler.filled ..]);
+    var free: heap.FixedBufferAllocator = .init(profiler.send_buffer[common.header_size + profiler.filled ..]);
     const allocator = free.allocator();
     var emptied = true;
 
@@ -571,7 +571,7 @@ fn drain() bool {
 }
 
 fn discard() void {
-    var free: heap.FixedBufferAllocator = .init(profiler.buffer[common.header_size..]);
+    var free: heap.FixedBufferAllocator = .init(profiler.send_buffer[common.header_size..]);
     var it = profiler.threads.load(.acquire);
     while (it) |t| : (it = t.next) {
         _ = t.queue.pop(free.allocator(), global.io) catch {};
