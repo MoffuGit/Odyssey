@@ -203,13 +203,13 @@ fn processPayload(connection: *Connection) !enum { more, end } {
 
         const payload = buffer[common.header_size..packet_size];
 
-        switch (header.payload_kind) {
+        switch (header.kind) {
             .reply => unreachable,
             .initial => try processInitial(connection, payload),
-            .data, .end => {
+            .events, .end => {
                 try processData(connection, header, payload);
 
-                if (header.payload_kind == .end) {
+                if (header.kind == .end) {
                     return .end;
                 }
             },
@@ -299,7 +299,7 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         }
     }
 
-    if (header.payload_kind == .end) {
+    if (header.kind == .end) {
         session.finished = true;
         log.debug("session end key={x}", .{&session.key});
     }

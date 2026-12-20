@@ -27,14 +27,14 @@ pub const initial_size_max = 512;
 pub const Header = struct {
     magic: [4]u8,
     version: u16,
-    payload_kind: PayloadKind,
+    kind: Kind,
     session: SessionKey,
     payload_size: u32,
 };
 
-pub const PayloadKind = enum(u8) {
+pub const Kind = enum(u8) {
     initial,
-    data,
+    events,
     end,
     reply,
 };
@@ -55,11 +55,11 @@ pub const Reply = struct {
     };
 };
 
-pub fn putHeader(buffer: []u8, payload_kind: PayloadKind, session: SessionKey, payload_size: usize) void {
+pub fn putHeader(buffer: []u8, payload_kind: Kind, session: SessionKey, payload_size: usize) void {
     _ = serde.serializeBuffer(buffer, Header, .{
         .magic = magic,
         .version = version,
-        .payload_kind = payload_kind,
+        .kind = payload_kind,
         .session = session,
         .payload_size = @intCast(payload_size),
     }) catch unreachable;

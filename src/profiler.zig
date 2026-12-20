@@ -266,7 +266,7 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                 if (socket()) |fd| {
                     if (profiler.session) |session| {
                         if (profiler.send_size == 0) {
-                            common.putHeader(profiler.send_buffer, .data, session, profiler.write);
+                            common.putHeader(profiler.send_buffer, .events, session, profiler.write);
                             profiler.send_size = common.header_size + profiler.write;
                         }
                     } else {
@@ -301,7 +301,7 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
 
     if (connected() and profiler.send_c.state == .idle) {
         if (profiler.send_size == 0 and (profiler.write > 0 or end)) {
-            common.putHeader(profiler.send_buffer, if (end) .end else .data, profiler.session.?, profiler.write);
+            common.putHeader(profiler.send_buffer, if (end) .end else .events, profiler.session.?, profiler.write);
 
             profiler.send_size = common.header_size + profiler.write;
         }
@@ -387,7 +387,7 @@ fn processPayload() !void {
             return error.PayloadTooLarge;
         }
 
-        assert(header.payload_kind == .reply);
+        assert(header.kind == .reply);
 
         const packet_size = common.header_size + header.payload_size;
         if (buffer.len < packet_size) break;
@@ -471,7 +471,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const kind = (common.getHeader(profiler.send_buffer) catch unreachable).payload_kind;
+                const kind = (common.getHeader(profiler.send_buffer) catch unreachable).kind;
 
                 if (kind == .initial) {
                     profiler.send_size = 0;
