@@ -206,10 +206,10 @@ fn processPayload(connection: *Connection) !enum { more, end } {
         switch (header.kind) {
             .reply => unreachable,
             .initial => try processInitial(connection, payload),
-            .events, .end => {
+            .events => {
                 try processData(connection, header, payload);
 
-                if (header.kind == .end) {
+                if (header.end) {
                     return .end;
                 }
             },
@@ -250,7 +250,11 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
     attach(connection, session);
 
-    common.putHeader(connection.send_buffer, .reply, session.key, common.reply_size);
+    common.putHeader(connection.send_buffer, .{
+        .kind = .reply,
+        .session = session.key,
+        .payload_size = common.reply_size,
+    });
 
     const size = serde.serializeBuffer(
         connection.send_buffer[common.header_size..],
@@ -299,7 +303,7 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         }
     }
 
-    if (header.kind == .end) {
+    if (header.end) {
         session.finished = true;
         log.debug("session end key={x}", .{&session.key});
     }
@@ -415,7 +419,11 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
                     };
                     log.warn("Reject status={s}", .{@tagName(status)});
 
-                    common.putHeader(connection.send_buffer, .reply, common.no_session, common.reply_size);
+                    common.putHeader(connection.send_buffer, .{
+                        .kind = .reply,
+                        .session = common.no_session,
+                        .payload_size = common.reply_size,
+                    });
 
                     const size = serde.serializeBuffer(
                         connection.send_buffer[common.header_size..],

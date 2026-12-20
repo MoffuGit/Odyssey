@@ -28,6 +28,7 @@ pub const Header = struct {
     magic: [4]u8,
     version: u16,
     kind: Kind,
+    end: bool,
     session: SessionKey,
     payload_size: u32,
 };
@@ -35,7 +36,6 @@ pub const Header = struct {
 pub const Kind = enum(u8) {
     initial,
     events,
-    end,
     reply,
 };
 
@@ -55,13 +55,21 @@ pub const Reply = struct {
     };
 };
 
-pub fn putHeader(buffer: []u8, payload_kind: Kind, session: SessionKey, payload_size: usize) void {
+const Options = struct {
+    kind: Kind,
+    end: bool = false,
+    session: SessionKey,
+    payload_size: usize,
+};
+
+pub fn putHeader(buffer: []u8, opts: Options) void {
     _ = serde.serializeBuffer(buffer, Header, .{
         .magic = magic,
         .version = version,
-        .kind = payload_kind,
-        .session = session,
-        .payload_size = @intCast(payload_size),
+        .kind = opts.kind,
+        .end = opts.end,
+        .session = opts.session,
+        .payload_size = @intCast(opts.payload_size),
     }) catch unreachable;
 }
 

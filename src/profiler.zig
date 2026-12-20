@@ -266,7 +266,11 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                 if (socket()) |fd| {
                     if (profiler.session) |session| {
                         if (profiler.send_size == 0) {
-                            common.putHeader(profiler.send_buffer, .events, session, profiler.write);
+                            common.putHeader(profiler.send_buffer, .{
+                                .kind = .events,
+                                .session = session,
+                                .payload_size = profiler.write,
+                            });
                             profiler.send_size = common.header_size + profiler.write;
                         }
                     } else {
@@ -278,7 +282,11 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                             },
                         ) catch unreachable;
 
-                        common.putHeader(profiler.send_buffer, .initial, common.no_session, size);
+                        common.putHeader(profiler.send_buffer, .{
+                            .kind = .initial,
+                            .session = common.no_session,
+                            .payload_size = size,
+                        });
 
                         profiler.write = 0;
                         profiler.send_size = common.header_size + size;
@@ -301,7 +309,12 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
 
     if (connected() and profiler.send_c.state == .idle) {
         if (profiler.send_size == 0 and (profiler.write > 0 or end)) {
-            common.putHeader(profiler.send_buffer, if (end) .end else .events, profiler.session.?, profiler.write);
+            common.putHeader(profiler.send_buffer, .{
+                .kind = .events,
+                .end = end,
+                .session = profiler.session.?,
+                .payload_size = profiler.write,
+            });
 
             profiler.send_size = common.header_size + profiler.write;
         }
@@ -471,9 +484,9 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const kind = (common.getHeader(profiler.send_buffer) catch unreachable).kind;
+                const header = common.getHeader(profiler.send_buffer) catch unreachable;
 
-                if (kind == .initial) {
+                if (header.kind == .initial) {
                     profiler.send_size = 0;
                     return wake();
                 }
@@ -484,7 +497,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
                 profiler.write -= sent;
                 profiler.send_size = 0;
 
-                if (kind == .end) {
+                if (header.end) {
                     disconnect(false);
                 }
             }
