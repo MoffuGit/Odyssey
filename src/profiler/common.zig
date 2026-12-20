@@ -65,12 +65,11 @@ pub fn putHeader(buffer: []u8, payload_kind: PayloadKind, session: SessionKey, p
     }) catch unreachable;
 }
 
-pub fn getHeader(buffer: []const u8) !Header {
+pub fn getHeader(buffer: []u8) !Header {
     std.debug.assert(buffer.len >= header_size);
 
-    var reader: Io.Reader = .fixed(buffer[0..header_size]);
     var header: Header = undefined;
-    try serde.deserialize(&reader, Header, &header, .failing);
+    _ = try serde.deserializeBuffer(buffer[0..header_size], Header, &header, .failing);
 
     if (!std.mem.eql(u8, &header.magic, &magic)) return error.BadMagic;
     if (header.version != version) return error.VersionMismatch;

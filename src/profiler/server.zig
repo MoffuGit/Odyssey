@@ -233,9 +233,8 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
     if (payload.len > common.initial_size_max) return error.Malformed;
 
-    var reader: Io.Reader = .fixed(payload);
     var msg: common.Initial = undefined;
-    try serde.deserialize(&reader, common.Initial, &msg, t_arena);
+    _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
 
     const session = try server.chunks.allocator().create(Session);
     session.* = .{ .key = undefined, .connection = null, .finished = false };

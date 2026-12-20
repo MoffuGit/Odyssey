@@ -108,6 +108,12 @@ pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
     }
 }
 
+pub fn deserializeBuffer(buffer: []u8, comptime T: type, target: *T, allocator: Allocator) !usize {
+    var reader: Io.Reader = .fixed(buffer);
+    try deserialize(&reader, T, target, allocator);
+    return reader.end;
+}
+
 pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: Allocator) !void {
     switch (@typeInfo(T)) {
         .void => target.* = {},

@@ -402,10 +402,9 @@ fn processPayload() !void {
     profiler.recv_size = rest.len;
 }
 
-fn processReply(header: common.Header, payload: []const u8) !void {
-    var reader: Io.Reader = .fixed(payload);
+fn processReply(header: common.Header, payload: []u8) !void {
     var reply: common.Reply = undefined;
-    try serde.deserialize(&reader, common.Reply, &reply, .failing);
+    _ = try serde.deserializeBuffer(payload, common.Reply, &reply, .failing);
 
     switch (reply.status) {
         .ok => {
