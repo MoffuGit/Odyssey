@@ -48,7 +48,6 @@ const Profiler = struct {
 
     state: State,
     ending: bool,
-    retry: bool,
     session: ?common.SessionKey,
     addr: net.IpAddress,
     fd: posix.fd_t,
@@ -73,7 +72,7 @@ const State = enum {
     connecting,
     starting,
     recording,
-    terminating,
+    disconnecting,
 };
 
 const Cmd = union(enum) {
@@ -100,7 +99,6 @@ pub fn init() !void {
         .session_name_buffer = undefined,
         .state = .idle,
         .ending = false,
-        .retry = false,
         .session = null,
         .addr = undefined,
         .fd = undefined,
@@ -234,10 +232,7 @@ pub fn processCommands() !void {
             },
         }
 
-        if (profiler.state == .starting or profiler.session != null) {
-            profiler.ending = true;
-            recording.store(false, .release);
-        }
+        profiler.ending = true;
     }
 }
 
@@ -245,21 +240,23 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
     res catch return;
     processCommands() catch {};
 
-    if (profiler.state == .terminating and
-        profiler.link_c.state == .idle and
-        profiler.recv_c.state == .idle and
-        profiler.send_c.state == .idle)
-    {
-        posix.close(profiler.fd);
+    if (profiler.state == .disconnecting) {
+        if (profiler.link_c.state == .idle and
+            profiler.recv_c.state == .idle and
+            profiler.send_c.state == .idle)
+        {
+            posix.close(profiler.fd);
 
-        if (profiler.retry) {
+            if (profiler.session == null) {
+                profiler.write = 0;
+                profiler.send_size = 0;
+            }
+
             backoff();
         } else {
-            recording.store(false, .release);
-            profiler.session = null;
-            profiler.write = 0;
-            profiler.send_size = 0;
-            profiler.state = .idle;
+            posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch |err| {
+                if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
+            };
         }
     }
 
@@ -269,6 +266,24 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
         .idle => {
             if (profiler.link_c.state == .idle and (profiler.session != null or profiler.session_name != null)) {
                 if (socket()) |fd| {
+                    if (profiler.session) |session| {
+                        if (profiler.send_size == 0) {
+                            common.putHeader(profiler.send_buffer, .data, session, profiler.write);
+                            profiler.send_size = common.header_size + profiler.write;
+                        }
+                    } else {
+                        var body: Io.Writer = .fixed(profiler.send_buffer[common.header_size..]);
+                        serde.serialize(&body, common.Initial, .{
+                            .name = profiler.session_name.?,
+                        }) catch unreachable;
+
+                        common.putHeader(profiler.send_buffer, .initial, common.no_session, body.end);
+
+                        profiler.write = 0;
+                        profiler.send_size = common.header_size + body.end;
+                        profiler.ending = false;
+                    }
+
                     profiler.fd = fd;
                     profiler.recv_size = 0;
                     profiler.state = .connecting;
@@ -293,6 +308,8 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
         if (profiler.send_size > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.send_buffer[0..profiler.send_size]);
     }
 
+    recording.store(profiler.session != null and !profiler.ending, .release);
+
     var stop = false;
 
     if (profiler.quitting) {
@@ -313,19 +330,18 @@ fn wake() void {
     profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
 }
 
-fn terminate(retry: bool) void {
-    posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch |err| {
-        if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
-    };
+fn disconnect(keep_session: bool) void {
+    if (!keep_session) {
+        profiler.session = null;
+    }
 
-    profiler.retry = retry;
-    profiler.state = .terminating;
+    profiler.state = .disconnecting;
 }
 
 fn connected() bool {
     return switch (profiler.state) {
         .starting, .recording => true,
-        .idle, .connecting, .terminating => false,
+        .idle, .connecting, .disconnecting => false,
     };
 }
 
@@ -345,34 +361,14 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
     assert(profiler.state == .connecting);
 
     if (res) {
-        if (profiler.session) |session| {
-            if (profiler.send_size == 0) {
-                common.putHeader(profiler.send_buffer, .data, session, profiler.write);
-
-                profiler.send_size = common.header_size + profiler.write;
-            }
-            profiler.state = .recording;
-        } else if (profiler.session_name) |name| {
-            var body: Io.Writer = .fixed(profiler.send_buffer[common.header_size..]);
-            serde.serialize(&body, common.Initial, .{
-                .name = name,
-            }) catch unreachable;
-
-            common.putHeader(profiler.send_buffer, .initial, common.no_session, body.end);
-
-            profiler.write = 0;
-            profiler.send_size = common.header_size + body.end;
-            profiler.ending = false;
-            profiler.state = .starting;
+        if (profiler.session == null and profiler.ending) {
+            disconnect(true);
         } else {
-            terminate(false);
+            profiler.state = if (profiler.session != null) .recording else .starting;
+            io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer);
         }
     } else |_| {
-        terminate(true);
-    }
-
-    if (profiler.state != .terminating) {
-        io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer);
+        disconnect(true);
     }
 
     wake();
@@ -381,7 +377,7 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
 fn processPayload() !void {
     var offset: usize = 0;
 
-    while (profiler.state != .terminating) {
+    while (profiler.state != .disconnecting) {
         const buffer = profiler.recv_buffer[offset..profiler.recv_size];
         if (buffer.len < common.header_size) break;
 
@@ -426,47 +422,41 @@ fn processReply(header: common.Header, payload: []const u8) !void {
                     const len = t.name_len.load(.acquire);
                     if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
                 }
-
-                recording.store(true, .release);
             }
         },
         .unknown_session, .session_finished => {
             log.warn("Session rejected status={s}", .{@tagName(reply.status)});
-            recording.store(false, .release);
-            profiler.session = null;
-            profiler.send_size = 0;
-            discard();
-            terminate(true);
+            disconnect(false);
         },
         .version_mismatch, .malformed => {
             log.err("Server rejected the profiler status={s} version={d}", .{ @tagName(reply.status), common.version });
             profiler.session_name = null;
-            terminate(false);
+            disconnect(false);
         },
     }
 }
 
 fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
-    if (profiler.state != .terminating) {
+    if (profiler.state != .disconnecting) {
         if (res) |n| {
             if (n == 0) {
-                terminate(profiler.state == .starting);
+                disconnect(false);
             } else {
                 profiler.recv_size += n;
 
                 processPayload() catch |err| {
                     log.err("Process err={}", .{err});
                     if (err == error.VersionMismatch) profiler.session_name = null;
-                    terminate(false);
+                    disconnect(false);
                 };
 
-                if (profiler.state != .terminating) {
+                if (profiler.state != .disconnecting) {
                     io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer[profiler.recv_size..]);
                 }
             }
         } else |err| {
             log.err("Recv err={}", .{err});
-            terminate(true);
+            disconnect(true);
         }
     }
 
@@ -474,7 +464,7 @@ fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
 }
 
 fn __send(c: *io.Completion, res: io.SendError!usize) void {
-    if (profiler.state != .terminating) {
+    if (profiler.state != .disconnecting) {
         if (res) |n| {
             const rest = c.operation.send.buffer.slice[n..];
 
@@ -494,11 +484,13 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
                 profiler.write -= sent;
                 profiler.send_size = 0;
 
-                if (kind == .end) terminate(false);
+                if (kind == .end) {
+                    disconnect(false);
+                }
             }
         } else |err| {
             log.err("Send err={}", .{err});
-            terminate(true);
+            disconnect(true);
         }
     }
 
