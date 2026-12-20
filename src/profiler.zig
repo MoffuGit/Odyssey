@@ -604,6 +604,8 @@ fn thread() ?*Thread {
 }
 
 pub fn scoped(comptime scope: @EnumLiteral()) type {
+    const tag = @tagName(scope);
+
     return if (enabled) struct {
         pub fn enter(
             comptime source: SourceLocation,
@@ -611,6 +613,15 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
             args: anytype,
         ) void {
             if (!recording.load(.monotonic)) return;
+
+            const location = comptime common.SourceLocation{
+                .scope = tag,
+                .module = source.module,
+                .file = source.file,
+                .fn_name = source.fn_name,
+                .line = source.line,
+                .column = source.column,
+            };
 
             const t_arena = global.tarena();
             defer global.treset();
@@ -620,11 +631,8 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
             const str = mem.print(buffer, format, args) catch unreachable;
 
             pushMsg(.{ .enter_zone = .{
-                .scope = @tagName(scope),
-                .module = source.module[0..source.module.len],
-                .file = source.file[0..source.file.len],
-                .fn_name = source.fn_name[0..source.fn_name.len],
-                .str = str,
+                .source = @intCast(@intFromPtr(&location)),
+                .buffer = str,
             } });
         }
 

@@ -91,11 +91,17 @@ pub const Event = union(enum) {
     mark_frame,
     thread_name: []const u8,
     enter_zone: struct {
-        module: []const u8,
-        file: []const u8,
-        fn_name: []const u8,
-        str: []const u8,
-        scope: []const u8,
+        source: u64,
+        buffer: []const u8,
     },
     leave_zone,
+};
+
+pub const SourceLocation = struct {
+    scope: []const u8,
+    module: []const u8,
+    file: []const u8,
+    fn_name: []const u8,
+    line: u32,
+    column: u32,
 };

@@ -281,8 +281,14 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
 
         switch (msg.event) {
             .enter_zone => |zone| log.debug(
-                "msg id={d} thread={d} ts={d} enter_zone scope={s} module={s} file={s} fn={s} str={s}",
-                .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds, zone.scope, zone.module, zone.file, zone.fn_name, zone.str },
+                "msg id={d} thread={d} ts={d} enter_zone source={x} str={s}",
+                .{
+                    msg.id,
+                    msg.thread_id,
+                    msg.timestamp.nanoseconds,
+                    zone.source,
+                    zone.buffer,
+                },
             ),
             .leave_zone => log.debug(
                 "msg id={d} thread={d} ts={d} leave_zone",
