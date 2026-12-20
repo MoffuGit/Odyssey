@@ -214,20 +214,18 @@ fn processMessages() !void {
 
 pub fn pushMsg(msg: Message) !void {
     var buffer: [1024]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
 
-    serde.serialize(&writer, Message, msg) catch return;
+    const size = serde.serializeBuffer(&buffer, Message, msg) catch return;
 
-    control.messages.push(buffer[0..writer.end], global.io) catch {};
+    control.messages.push(buffer[0..size], global.io) catch {};
 }
 
 pub fn pushEvt(evt: Event) void {
     var buffer: [1024]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
 
-    serde.serialize(&writer, Event, evt) catch return;
+    const size = serde.serializeBuffer(&buffer, Event, evt) catch return;
 
-    control.events.push(buffer[0..writer.end], global.io) catch {};
+    control.events.push(buffer[0..size], global.io) catch {};
 }
 
 pub fn processEvents() !void {

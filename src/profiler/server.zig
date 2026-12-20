@@ -253,10 +253,13 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
     common.putHeader(connection.send_buffer, .reply, session.key, common.reply_size);
 
-    var writer: Io.Writer = .fixed(connection.send_buffer[common.header_size..]);
-    serde.serialize(&writer, common.Reply, .{ .status = .ok }) catch unreachable;
+    const size = serde.serializeBuffer(
+        connection.send_buffer[common.header_size..],
+        common.Reply,
+        .{ .status = .ok },
+    ) catch unreachable;
 
-    connection.send_size = common.header_size + writer.end;
+    connection.send_size = common.header_size + size;
 }
 
 pub fn processData(connection: *Connection, header: common.Header, payload: []u8) !void {
@@ -409,9 +412,12 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
 
                     common.putHeader(connection.send_buffer, .reply, common.no_session, common.reply_size);
 
-                    var writer: Io.Writer = .fixed(connection.send_buffer[common.header_size..]);
-                    serde.serialize(&writer, common.Reply, .{ .status = status }) catch unreachable;
-                    connection.send_size = common.header_size + writer.end;
+                    const size = serde.serializeBuffer(
+                        connection.send_buffer[common.header_size..],
+                        common.Reply,
+                        .{ .status = status },
+                    ) catch unreachable;
+                    connection.send_size = common.header_size + size;
                     connection.state = .closing;
 
                     io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[0..connection.send_size]);

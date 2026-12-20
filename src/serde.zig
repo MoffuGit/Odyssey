@@ -29,6 +29,12 @@ pub fn encodedSize(comptime T: type) usize {
     };
 }
 
+pub fn serializeBuffer(buffer: []u8, comptime T: type, value: T) !usize {
+    var writer: Io.Writer = .fixed(buffer);
+    try serialize(&writer, T, value);
+    return writer.end;
+}
+
 pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
     switch (@typeInfo(T)) {
         .void => {},

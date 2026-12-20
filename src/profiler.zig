@@ -166,11 +166,9 @@ pub fn endSession() void {
 
 fn pushCmd(cmd: Cmd) void {
     var buffer: [session_name_max + 64]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
+    const size = serde.serializeBuffer(&buffer, Cmd, cmd) catch unreachable;
 
-    serde.serialize(&writer, Cmd, cmd) catch unreachable;
-
-    profiler.commands.push(buffer[0..writer.end], global.io) catch unreachable;
+    profiler.commands.push(buffer[0..size], global.io) catch unreachable;
     profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
 }
 
@@ -272,15 +270,18 @@ fn __tick(c: *io.Completion, res: anyerror!void) void {
                             profiler.send_size = common.header_size + profiler.write;
                         }
                     } else {
-                        var body: Io.Writer = .fixed(profiler.send_buffer[common.header_size..]);
-                        serde.serialize(&body, common.Initial, .{
-                            .name = profiler.session_name.?,
-                        }) catch unreachable;
+                        const size = serde.serializeBuffer(
+                            profiler.send_buffer[common.header_size..],
+                            common.Initial,
+                            .{
+                                .name = profiler.session_name.?,
+                            },
+                        ) catch unreachable;
 
-                        common.putHeader(profiler.send_buffer, .initial, common.no_session, body.end);
+                        common.putHeader(profiler.send_buffer, .initial, common.no_session, size);
 
                         profiler.write = 0;
-                        profiler.send_size = common.header_size + body.end;
+                        profiler.send_size = common.header_size + size;
                         profiler.ending = false;
                     }
 
@@ -511,14 +512,17 @@ fn socket() !posix.fd_t {
 }
 
 fn appendEvent(thread_id: u64, evt: common.Event) bool {
-    var writer: Io.Writer = .fixed(profiler.send_buffer[common.header_size + profiler.write ..]);
-    serde.serialize(&writer, common.Message, .{
-        .id = 0,
-        .thread_id = thread_id,
-        .timestamp = .now(global.io, .awake),
-        .event = evt,
-    }) catch return false;
-    profiler.write += writer.end;
+    const size = serde.serializeBuffer(
+        profiler.send_buffer[common.header_size + profiler.write ..],
+        common.Message,
+        .{
+            .id = 0,
+            .thread_id = thread_id,
+            .timestamp = .now(global.io, .awake),
+            .event = evt,
+        },
+    ) catch return false;
+    profiler.write += size;
     return true;
 }
 
@@ -564,9 +568,7 @@ fn pushMsg(evt: common.Event) void {
     const t = thread() orelse return;
 
     var buffer: [1024]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
-
-    serde.serialize(&writer, common.Message, .{
+    const size = serde.serializeBuffer(&buffer, common.Message, .{
         .id = t.next_msg_id,
         .thread_id = t.id,
         .timestamp = .now(global.io, .awake),
@@ -575,7 +577,7 @@ fn pushMsg(evt: common.Event) void {
 
     t.next_msg_id += 1;
 
-    if (!t.queue.tryPush(buffer[0..writer.end])) {
+    if (!t.queue.tryPush(buffer[0..size])) {
         log.warn("consider ticking faster or making the queue bigger", .{});
     }
 }
@@ -605,7 +607,7 @@ fn thread() ?*Thread {
 pub fn scoped(comptime scope: @EnumLiteral()) type {
     return if (enabled) struct {
         pub fn enter(
-            source: SourceLocation,
+            comptime source: SourceLocation,
             comptime format: []const u8,
             args: anytype,
         ) void {

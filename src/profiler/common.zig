@@ -56,8 +56,7 @@ pub const Reply = struct {
 };
 
 pub fn putHeader(buffer: []u8, payload_kind: PayloadKind, session: SessionKey, payload_size: usize) void {
-    var writer: Io.Writer = .fixed(buffer[0..header_size]);
-    serde.serialize(&writer, Header, .{
+    _ = serde.serializeBuffer(buffer, Header, .{
         .magic = magic,
         .version = version,
         .payload_kind = payload_kind,
