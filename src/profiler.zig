@@ -1,5 +1,6 @@
 const std = @import("std");
 const mem = std.mem;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 
@@ -18,9 +19,10 @@ const common = @import("prof").common;
 
 const log = std.log.scoped(.profiler);
 
-pub var server: Server = undefined;
+pub var profiler: Profiler = undefined;
 
-const Server = struct {
+const Profiler = struct {
+    arena: ArenaAllocator,
     chunks: ChunkAllocator,
 
     addr: ?net.IpAddress,
@@ -44,7 +46,8 @@ const State = enum {
 };
 
 pub fn init() !void {
-    server = .{
+    profiler = .{
+        .arena = .init(global.gpa),
         .chunks = .init(global.gpa),
         .addr = null,
         .state = .stopped,
@@ -56,52 +59,53 @@ pub fn init() !void {
         .connections = .empty,
         .sessions = undefined,
     };
-    errdefer server.chunks.deinit();
+    errdefer profiler.chunks.deinit();
+    errdefer profiler.arena.deinit();
 
-    try server.sessions.init(64, .{}, server.chunks.allocator());
+    try profiler.sessions.init(64, .{}, profiler.chunks.allocator());
 }
 
 pub fn deinit() void {
-    var iter = server.connections.iterator();
+    var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
         connection.deinit();
     }
 
-    if (server.state != .stopped) posix.close(server.fd);
-    server.waker.deinit();
-    server.chunks.deinit();
+    if (profiler.state != .stopped) posix.close(profiler.fd);
+    profiler.waker.deinit();
+    profiler.chunks.deinit();
 
-    server = undefined;
+    profiler = undefined;
 }
 
 pub fn start(addr: net.IpAddress) void {
-    assert(server.state != .active);
+    assert(profiler.state != .active);
 
-    server.addr = addr;
+    profiler.addr = addr;
 
-    if (server.state != .stopped) return;
+    if (profiler.state != .stopped) return;
 
-    if (io.await(&server.wake_c, __wake)) |waker| {
-        server.waker = waker;
+    if (io.await(&profiler.wake_c, __wake)) |waker| {
+        profiler.waker = waker;
 
         listen() catch {
-            io.cancel(&server.cancel_c, __cancel, &server.wake_c);
+            io.cancel(&profiler.cancel_c, __cancel, &profiler.wake_c);
         };
     } else |err| {
         log.err("Waker err={}", .{err});
-        server.addr = null;
+        profiler.addr = null;
     }
 }
 
 pub fn stop() void {
-    server.addr = null;
+    profiler.addr = null;
 
-    if (server.state != .active) return;
+    if (profiler.state != .active) return;
 
-    server.state = .stopping;
-    io.cancel(&server.cancel_c, __cancel, &server.accept_c);
+    profiler.state = .stopping;
+    io.cancel(&profiler.cancel_c, __cancel, &profiler.accept_c);
 
-    var iter = server.connections.iterator();
+    var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
         if (connection.state != .terminating) shutdown(connection);
     }
@@ -110,13 +114,13 @@ pub fn stop() void {
 }
 
 fn wake() void {
-    server.waker.wake() catch |err| log.err("Wake err={}", .{err});
+    profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
 }
 
 fn __wake(c: *io.Completion, res: anyerror!void) void {
     res catch return;
 
-    var iter = server.connections.iterator();
+    var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
         if (connection.state == .terminating and
             connection.recv_c.state == .idle and
@@ -124,50 +128,50 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
             connection.deadline_c.state == .idle and
             connection.disarm_c.state == .idle)
         {
-            server.connections.remove(connection);
+            profiler.connections.remove(connection);
             connection.deinit();
-            server.chunks.allocator().destroy(connection);
+            profiler.chunks.allocator().destroy(connection);
         }
     }
 
-    if (server.state == .stopping and
-        server.accept_c.state == .idle and
-        server.cancel_c.state == .idle and
-        server.connections.is_empty())
+    if (profiler.state == .stopping and
+        profiler.accept_c.state == .idle and
+        profiler.cancel_c.state == .idle and
+        profiler.connections.is_empty())
     {
-        posix.close(server.fd);
-        server.state = .stopped;
+        posix.close(profiler.fd);
+        profiler.state = .stopped;
 
-        var sessions = server.sessions.iterator();
-        while (sessions.next()) |session| session.finished = true;
+        var sessions = profiler.sessions.iterator();
+        while (sessions.next()) |session| session.ended = true;
     }
 
-    if (server.state == .stopped and server.addr != null) {
+    if (profiler.state == .stopped and profiler.addr != null) {
         listen() catch |err| log.err("Listen err={}", .{err});
     }
 
-    if (server.state == .stopped) {
-        server.waker.deinit();
+    if (profiler.state == .stopped) {
+        profiler.waker.deinit();
     } else {
         io.submit(c);
     }
 }
 
 fn listen() !void {
-    assert(server.state == .stopped);
-    assert(server.addr != null);
+    assert(profiler.state == .stopped);
+    assert(profiler.addr != null);
 
-    const addr = server.addr orelse unreachable;
+    const addr = profiler.addr orelse unreachable;
 
     const fd = try io.tcp(addr);
     errdefer posix.close(fd);
 
     try io.listen(fd, addr);
 
-    server.fd = fd;
-    server.state = .active;
+    profiler.fd = fd;
+    profiler.state = .active;
 
-    io.accept(&server.accept_c, __accept, server.fd);
+    io.accept(&profiler.accept_c, __accept, profiler.fd);
 }
 
 fn shutdown(connection: *Connection) void {
@@ -236,15 +240,20 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     var msg: common.Initial = undefined;
     _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
 
-    const session = try server.chunks.allocator().create(Session);
-    session.* = .{ .key = undefined, .connection = null, .finished = false };
+    const session = try profiler.chunks.allocator().create(Session);
+    session.* = .{
+        .key = undefined,
+        .connection = null,
+        .ended = false,
+        .sources = undefined,
+    };
 
     while (true) {
         global.io.random(&session.key);
         if (!mem.eql(u8, &session.key, &common.no_session) and
-            server.sessions.get(session.key) == null) break;
+            profiler.sessions.get(session.key) == null) break;
     }
-    server.sessions.insert(session.key, session);
+    profiler.sessions.insert(session.key, session);
 
     log.debug("session start key={x} name={s}", .{ &session.key, msg.name });
 
@@ -267,8 +276,8 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
 pub fn processData(connection: *Connection, header: common.Header, payload: []u8) !void {
     const session = connection.session orelse attach: {
-        const session = server.sessions.get(header.session) orelse return error.UnknownSession;
-        if (session.finished) return error.SessionFinished;
+        const session = profiler.sessions.get(header.session) orelse return error.UnknownSession;
+        if (session.ended) return error.SessionFinished;
         attach(connection, session);
         break :attach session;
     };
@@ -304,7 +313,7 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
     }
 
     if (header.end) {
-        session.finished = true;
+        session.ended = true;
         log.debug("session end key={x}", .{&session.key});
     }
 }
@@ -335,15 +344,15 @@ fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
         }
     } else |err| log.err("Accept err={}", .{err});
 
-    if (server.state == .active) io.submit(c);
+    if (profiler.state == .active) io.submit(c);
 
     wake();
 }
 
 fn accept(fd: posix.fd_t) !*Connection {
-    if (server.state != .active) return error.InactiveServer;
+    if (profiler.state != .active) return error.InactiveServer;
 
-    const chunks = server.chunks.allocator();
+    const chunks = profiler.chunks.allocator();
 
     const connection = try chunks.create(Connection);
     errdefer chunks.destroy(connection);
@@ -370,7 +379,7 @@ fn accept(fd: posix.fd_t) !*Connection {
         .session = null,
     };
 
-    server.connections.append(connection);
+    profiler.connections.append(connection);
 
     return connection;
 }
@@ -495,7 +504,8 @@ const Session = struct {
     prev: ?*Session = null,
     key: common.SessionKey,
     connection: ?*Connection,
-    finished: bool,
+    sources: HashTable(u64, SourceNode, SourceNode.Context),
+    ended: bool,
 
     const Context = struct {
         pub fn hash(_: Context, key: common.SessionKey) u64 {
@@ -504,6 +514,22 @@ const Session = struct {
 
         pub fn eql(_: Context, key: common.SessionKey, session: *const Session) bool {
             return mem.eql(u8, &key, &session.key);
+        }
+    };
+};
+
+const SourceNode = struct {
+    next: ?*SourceNode,
+    prev: ?*SourceNode,
+    source: ?common.SourceLocation,
+    key: u64,
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, node: *SourceNode) bool {
+            return k == node.key;
         }
     };
 };
