@@ -23,9 +23,7 @@ const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
 
-const profiler = @import("profiler.zig");
-
-const prof = profiler.scoped(.app);
+const prof = @import("prof").scoped(.app);
 const log = std.log.scoped(.app);
 
 var app: App = undefined;

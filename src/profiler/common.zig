@@ -2,9 +2,10 @@ const std = @import("std");
 const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
-const constants = @import("../constants.zig");
-const posix = @import("../io.zig").posix;
-const serde = @import("../serde.zig");
+const odyssey = @import("odyssey");
+const constants = odyssey.constants;
+const posix = odyssey.io.posix;
+const serde = odyssey.serde;
 
 pub fn setSocketOptions(fd: posix.fd_t) !void {
     try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, 1);
@@ -37,6 +38,7 @@ pub const Kind = enum(u8) {
     initial,
     events,
     reply,
+    request,
 };
 
 pub const Initial = struct {

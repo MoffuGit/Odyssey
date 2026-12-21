@@ -73,7 +73,18 @@ pub fn build(b: *std.Build) void {
     const profiler_options = b.addOptions();
 
     profiler_options.addOption(bool, "profile", enable_profiling);
-    mod.addOptions("profiler_options", profiler_options);
+
+    const prof = b.addModule("prof", .{
+        .root_source_file = b.path("src/profiler/client.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "odyssey", .module = mod },
+        },
+    });
+    prof.addOptions("profiler_options", profiler_options);
+
+    mod.addImport("prof", prof);
 
     const test_options = b.addOptions();
 
