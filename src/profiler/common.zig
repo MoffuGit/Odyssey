@@ -3,17 +3,21 @@ const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
 const odyssey = @import("odyssey");
-const constants = odyssey.constants;
 const posix = odyssey.io.posix;
 const serde = odyssey.serde;
+
+pub const message_size_max = 1 << 20;
+pub const tcp_keepidle_s = 5;
+pub const tcp_keepintvl_s = 2;
+pub const tcp_keepcnt = 3;
 
 pub fn setSocketOptions(fd: posix.fd_t) !void {
     try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, 1);
     try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, 1);
     try posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.KEEPALIVE, 1);
-    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPALIVE, constants.profiler_tcp_keepidle_s);
-    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPINTVL, constants.profiler_tcp_keepintvl_s);
-    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, constants.profiler_tcp_keepcnt);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPALIVE, tcp_keepidle_s);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPINTVL, tcp_keepintvl_s);
+    try posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, tcp_keepcnt);
 }
 
 pub const magic = "ODYP".*;
@@ -83,7 +87,7 @@ pub fn getHeader(buffer: []u8) !Header {
 
     if (!std.mem.eql(u8, &header.magic, &magic)) return error.BadMagic;
     if (header.version != version) return error.VersionMismatch;
-    if (header.payload_size > constants.profiler_message_size_max - header_size) {
+    if (header.payload_size > message_size_max - header_size) {
         return error.PayloadTooLarge;
     }
 

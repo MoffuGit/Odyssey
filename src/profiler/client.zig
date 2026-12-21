@@ -7,17 +7,7 @@ const assert = std.debug.assert;
 const SourceLocation = std.lang.SourceLocation;
 
 pub const enabled: bool = @import("profiler_options").profile;
-
 const odyssey = @import("odyssey");
-const constants = odyssey.constants;
-const profiler_message_size_max = constants.profiler_message_size_max;
-const quit_ms = constants.profiler_client_quit_ms;
-const queue_size = constants.profiler_thread_queue_size;
-const cmd_queue_size = constants.profiler_cmd_queue_size;
-const backoff_min_ms = constants.profiler_connect_backoff_min_ms;
-const backoff_max_ms = constants.profiler_connect_backoff_max_ms;
-const session_name_max = constants.profiler_session_name_max;
-const thread_name_max = constants.profiler_thread_name_max;
 const queue = odyssey.datastruct.queue;
 const global = odyssey.global;
 const io = odyssey.io;
@@ -26,6 +16,15 @@ const posix = io.posix;
 const serde = odyssey.serde;
 
 pub const common = @import("common.zig");
+const profiler_message_size_max = common.message_size_max;
+
+const quit_ms = 1000;
+const event_queue_size = 32768;
+const cmd_queue_size = 1024;
+const backoff_min_ms = 200;
+const backoff_max_ms = 5000;
+const session_name_max = 256;
+const thread_name_max = 64;
 
 const log = std.log.scoped(.profiler);
 
@@ -120,7 +119,7 @@ pub fn init() !void {
 
     const arena = profiler.arena.allocator();
     profiler.send_buffer = try arena.alloc(u8, profiler_message_size_max);
-    profiler.recv_buffer = try arena.alloc(u8, constants.profiler_client_recv_size);
+    profiler.recv_buffer = try arena.alloc(u8, profiler_message_size_max);
     profiler.commands = try .init(cmd_queue_size, arena);
 
     var started: Io.Event = .unset;
@@ -397,9 +396,6 @@ fn processPayload() !void {
         if (buffer.len < common.header_size) break;
 
         const header = try common.getHeader(buffer);
-        if (header.payload_size > profiler.recv_buffer.len - common.header_size) {
-            return error.PayloadTooLarge;
-        }
 
         assert(header.kind == .reply);
 
@@ -602,7 +598,7 @@ fn thread() ?*Thread {
     const t = arena.create(Thread) catch return null;
     t.* = .{
         .id = profiler.next_thread_id.fetchAdd(1, .monotonic),
-        .queue = queue.Spsc(u8).init(queue_size, arena) catch return null,
+        .queue = queue.Spsc(u8).init(event_queue_size, arena) catch return null,
         .next_msg_id = 0,
     };
 
