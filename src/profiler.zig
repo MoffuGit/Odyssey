@@ -4,7 +4,8 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 
-const ChunkAllocator = @import("chunk_allocator.zig");
+const common = @import("prof").common;
+
 const constants = @import("constants.zig");
 const profiler_message_size_max = constants.profiler_message_size_max;
 const datastruct = @import("datastruct.zig");
@@ -14,8 +15,8 @@ const global = @import("global.zig");
 const io = @import("io.zig");
 const net = io.net;
 const posix = io.posix;
+const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
 const serde = @import("serde.zig");
-const common = @import("prof").common;
 
 const log = std.log.scoped(.profiler);
 
@@ -23,7 +24,7 @@ pub var profiler: Profiler = undefined;
 
 const Profiler = struct {
     arena: ArenaAllocator,
-    chunks: ChunkAllocator,
+    pool: PoolAllocator(&.{ Connection, Session }),
 
     addr: ?net.IpAddress,
 
@@ -48,7 +49,7 @@ const State = enum {
 pub fn init() !void {
     profiler = .{
         .arena = .init(global.gpa),
-        .chunks = .init(global.gpa),
+        .pool = undefined,
         .addr = null,
         .state = .stopped,
         .fd = undefined,
@@ -59,10 +60,12 @@ pub fn init() !void {
         .connections = .empty,
         .sessions = undefined,
     };
-    errdefer profiler.chunks.deinit();
     errdefer profiler.arena.deinit();
 
-    try profiler.sessions.init(64, .{}, profiler.chunks.allocator());
+    const arena = profiler.arena.allocator();
+    profiler.pool = .init(arena);
+
+    try profiler.sessions.init(64, .{}, arena);
 }
 
 pub fn deinit() void {
@@ -73,7 +76,7 @@ pub fn deinit() void {
 
     if (profiler.state != .stopped) posix.close(profiler.fd);
     profiler.waker.deinit();
-    profiler.chunks.deinit();
+    profiler.arena.deinit();
 
     profiler = undefined;
 }
@@ -130,7 +133,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         {
             profiler.connections.remove(connection);
             connection.deinit();
-            profiler.chunks.allocator().destroy(connection);
+            profiler.pool.allocator().destroy(connection);
         }
     }
 
@@ -240,7 +243,7 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     var msg: common.Initial = undefined;
     _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
 
-    const session = try profiler.chunks.allocator().create(Session);
+    const session = try profiler.pool.allocator().create(Session);
     session.* = .{
         .key = undefined,
         .connection = null,
@@ -352,10 +355,10 @@ fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
 fn accept(fd: posix.fd_t) !*Connection {
     if (profiler.state != .active) return error.InactiveServer;
 
-    const chunks = profiler.chunks.allocator();
+    const pool = profiler.pool.allocator();
 
-    const connection = try chunks.create(Connection);
-    errdefer chunks.destroy(connection);
+    const connection = try pool.create(Connection);
+    errdefer pool.destroy(connection);
 
     try common.setSocketOptions(fd);
 

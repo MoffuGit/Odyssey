@@ -6,7 +6,6 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const cfg = @import("config.zig");
-const ChunkAllocator = @import("chunk_allocator.zig");
 const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const SinglyLinkedList = datastruct.SinglyLinkedList;
@@ -19,6 +18,7 @@ const embedded = @import("embedded.zig");
 const font = @import("font.zig");
 const global = @import("global.zig");
 const io = @import("io.zig");
+const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
 const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
@@ -30,7 +30,7 @@ var app: App = undefined;
 
 const App = struct {
     arena: ArenaAllocator,
-    chunks: ChunkAllocator,
+    pool: PoolAllocator(&.{WindowState}),
     display: Display,
     window_states: DoublyLinkedList(WindowState),
     collection: u64,
@@ -47,11 +47,12 @@ pub fn init() !void {
         .collection = 0,
         .frame = 0,
         .arena = .init(global.gpa),
-        .chunks = .init(global.gpa),
+        .pool = undefined,
         .window_states = .empty,
         .display = undefined,
         .cmds = .empty,
     };
+    app.pool = .init(app.arena.allocator());
 
     const inter = try font.fromBytes(embedded.geist_mono, 0);
     app.collection = try font.addCollection(&.{inter});
@@ -66,7 +67,6 @@ pub fn deinit() void {
     app.frame_arena.deinit();
     app.display.deinit();
     app.arena.deinit();
-    app.chunks.deinit();
     app = undefined;
 }
 
@@ -165,9 +165,9 @@ pub fn windowStateFromCfg(cfg_id: u64) !*WindowState {
         if (state.cfg_id == cfg_id) return state;
     }
 
-    const chunks = app.chunks.allocator();
+    const pool = app.pool.allocator();
 
-    const state = try chunks.create(WindowState);
+    const state = try pool.create(WindowState);
     try state.init(.{
         .name = "Odyssey",
         .x = 0,
@@ -183,7 +183,7 @@ pub fn windowStateFromCfg(cfg_id: u64) !*WindowState {
 }
 
 pub fn render() !void {
-    const chunks = app.chunks.allocator();
+    const pool = app.pool.allocator();
     const arena = app.frame_arena.allocator();
 
     try core.processEvents();
@@ -208,7 +208,7 @@ pub fn render() !void {
         if (window_state.last_frame != app.frame) {
             app.window_states.remove(window_state);
             window_state.deinit();
-            chunks.destroy(window_state);
+            pool.destroy(window_state);
         }
     }
 

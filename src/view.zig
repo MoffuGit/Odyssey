@@ -12,7 +12,6 @@ const testing = std.testing;
 const Wyhash = std.hash.Wyhash;
 const math = std.math;
 
-const ChunkAllocator = @import("chunk_allocator.zig");
 const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
@@ -20,6 +19,7 @@ const TaggedLinkedList = datastruct.TaggedLinkedList;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const font = @import("font.zig");
 const global = @import("global.zig");
+const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
 const rng2 = @import("math.zig").rng2;
 const win = @import("window.zig");
 const Window = win.Window;
@@ -33,7 +33,7 @@ threadlocal var local: *View = undefined;
 pub const View = struct {
     frame: u64,
     frame_arenas: [2]heap.ArenaAllocator,
-    chunks: ChunkAllocator,
+    pool: PoolAllocator(&.{ Box, Animation }),
     arena: heap.ArenaAllocator,
 
     events: DoublyLinkedList(EventNode),
@@ -67,7 +67,7 @@ pub const View = struct {
             .arena = .init(global.gpa),
             .frame = 0,
             .frame_arenas = .{ .init(global.gpa), .init(global.gpa) },
-            .chunks = .init(global.gpa),
+            .pool = undefined,
             .dt = 0,
             .active = null,
             .hot = null,
@@ -89,7 +89,7 @@ pub const View = struct {
         const arena = self.arena.allocator();
         errdefer self.arena.deinit();
 
-        errdefer self.chunks.deinit();
+        self.pool = .init(arena);
 
         try self.box_cache.init(2048, .{}, arena);
         try self.animation_cache.init(2048, .{}, arena);
@@ -100,7 +100,6 @@ pub const View = struct {
     pub fn deinit(self: *View) void {
         for (self.frame_arenas) |arena| arena.deinit();
         self.arena.deinit();
-        self.chunks.deinit();
     }
 };
 
@@ -121,7 +120,7 @@ fn farena() Allocator {
 }
 
 pub fn begin(window: Window, theme: *Theme, resize: bool, fnt: u64) void {
-    const chunks = local.chunks.allocator();
+    const pool = local.pool.allocator();
     const monitor = window.monitor();
     const window_size = window.size() catch .{ 0.0, 0.0 };
 
@@ -157,12 +156,12 @@ pub fn begin(window: Window, theme: *Theme, resize: bool, fnt: u64) void {
 
         _ = local.animation_cache.remove(animation.key);
         local.animations.remove(animation);
-        chunks.destroy(animation);
+        pool.destroy(animation);
     }
 }
 
 pub fn end() void {
-    const chunks = local.chunks.allocator();
+    const pool = local.pool.allocator();
     const root = local.root orelse unreachable;
 
     inline for (0..2) |axis| {
@@ -323,7 +322,7 @@ pub fn end() void {
 
         if (bx.last_frame != local.frame) {
             iter_box.remove();
-            chunks.destroy(bx);
+            pool.destroy(bx);
         }
     }
 
@@ -528,7 +527,7 @@ pub fn signal(bx: *Box) Signal {
 
 pub fn boxf(comptime format: []const u8, args: anytype, flags: Flags) *Box {
     const f_arena = farena();
-    const chunks = local.chunks.allocator();
+    const pool = local.pool.allocator();
 
     const required = std.fmt.count(format, args);
     const buffer = f_arena.alloc(u8, required) catch @panic("OOM");
@@ -548,7 +547,7 @@ pub fn boxf(comptime format: []const u8, args: anytype, flags: Flags) *Box {
             bx.reset();
             break :bkl bx;
         } else {
-            const bx = chunks.create(Box) catch @panic("OOM");
+            const bx = pool.create(Box) catch @panic("OOM");
             bx.* = .none;
             bx.key = key;
 
@@ -822,7 +821,7 @@ pub fn buttonf(comptime format: []const u8, args: anytype) Signal {
 }
 
 pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options(tag)) f32 {
-    const chunks = local.chunks.allocator();
+    const pool = local.pool.allocator();
     const motion = @unionInit(Motion, @tagName(tag), .init(opts.motion));
 
     var animation: *Animation = undefined;
@@ -831,7 +830,7 @@ pub fn animate(key: u64, comptime tag: meta.Tag(Motion), opts: Animation.Options
         animation = @fieldParentPtr("cached", cached);
         local.animations.remove(animation);
     } else {
-        animation = chunks.create(Animation) catch @panic("OOM");
+        animation = pool.create(Animation) catch @panic("OOM");
 
         animation.* = .{
             .last_frame = local.frame,

@@ -6,7 +6,6 @@ const testing = std.testing;
 const assert = std.debug.assert;
 
 const Bench = @import("bench.zig");
-const ChunkAllocator = @import("chunk_allocator.zig");
 const constants = @import("constants.zig");
 const entities_capacity = constants.entities_capacity;
 const datastruct = @import("datastruct.zig");
@@ -21,6 +20,7 @@ const SinglyLinkedList = datastruct.SinglyLinkedList;
 const global = @import("global.zig");
 const io = @import("io.zig");
 const net = io.net;
+const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
 const profiler = @import("profiler.zig");
 const scanner = @import("scanner.zig");
 const scheduler = @import("scheduler.zig");
@@ -32,7 +32,7 @@ var core: Core = undefined;
 var control: Control = undefined;
 
 pub const Core = struct {
-    chunks: ChunkAllocator,
+    pool: PoolAllocator(&.{Worktree}),
     arena: heap.ArenaAllocator,
 
     commands: SinglyLinkedList(Command),
@@ -62,7 +62,7 @@ const Control = struct {
 
 pub fn init() !void {
     core = .{
-        .chunks = .init(global.gpa),
+        .pool = undefined,
         .arena = .init(global.gpa),
         .worktree_cache = undefined,
         .frame = 0,
@@ -87,6 +87,8 @@ pub fn init() !void {
 
     const arena = core.arena.allocator();
     errdefer core.arena.deinit();
+
+    core.pool = .init(arena);
 
     control.messages = try .init(1024, arena);
     control.events = try .init(1024, arena);
@@ -123,7 +125,6 @@ pub fn deinit() void {
     control.stop.deinit();
     core.frame_arena.deinit();
     core.arena.deinit();
-    core.chunks.deinit();
     core = undefined;
     control = undefined;
 }
@@ -229,7 +230,7 @@ pub fn pushEvt(evt: Event) void {
 }
 
 pub fn processEvents() !void {
-    const chunks = core.chunks.allocator();
+    const pool = core.pool.allocator();
 
     const t_arena = global.tarena();
     defer global.treset();
@@ -252,14 +253,14 @@ pub fn processEvents() !void {
             .remove => |key| {
                 const entity = core.entities.getMut(key) orelse continue;
 
-                if (core.worktree_cache.remove(key)) |cached| chunks.destroy(cached);
+                if (core.worktree_cache.remove(key)) |cached| pool.destroy(cached);
 
                 unlink(entity);
                 _ = core.entities.remove(key);
             },
             .worktree => |data| {
                 const entry = core.worktree_cache.get(data.key) orelse blk: {
-                    const entry = try chunks.create(Worktree);
+                    const entry = try pool.create(Worktree);
                     entry.* = .{
                         .key = data.key,
                         .generation = undefined,
