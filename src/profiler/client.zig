@@ -420,11 +420,48 @@ fn processRequest(payload: []u8) !void {
         var request: common.Request = undefined;
         try serde.deserialize(&reader, common.Request, &request, .failing);
 
-        switch (request) {
-            .source => |source| log.debug("request source={x}", .{source}),
-            .thread_name => |id| log.debug("request thread_name id={d}", .{id}),
-        }
+        const answered = switch (request) {
+            .source => |source| answer: {
+                log.debug("request source={x}", .{source});
+
+                const location: *const common.SourceLocation = @ptrFromInt(@as(usize, @intCast(source)));
+                break :answer appendEvent(0, .{ .source_location = .{
+                    .source = source,
+                    .location = location.*,
+                } });
+            },
+            .thread_name => |id| answer: {
+                log.debug("request thread_name id={d}", .{id});
+
+                var it = profiler.threads.load(.acquire);
+                const t = while (it) |t| : (it = t.next) {
+                    if (t.id == id) break t;
+                } else break :answer true;
+
+                const len = t.name_len.load(.acquire);
+                if (len == 0) break :answer true;
+
+                break :answer appendEvent(id, .{ .thread_name = t.name[0..len] });
+            },
+        };
+
+        if (!answered) log.warn("Send buffer full, dropped answer to {s} request", .{@tagName(request)});
     }
+}
+
+fn appendEvent(thread_id: u64, evt: common.Event) bool {
+    const size = serde.serializeBuffer(
+        profiler.send_buffer[common.header_size + profiler.write ..],
+        common.Message,
+        .{
+            .id = 0,
+            .thread_id = thread_id,
+            .timestamp = .now(global.io, .awake),
+            .event = evt,
+        },
+    ) catch return false;
+    profiler.write += size;
+    return true;
 }
 
 fn processReply(header: common.Header, payload: []u8) !void {

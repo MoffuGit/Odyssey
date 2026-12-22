@@ -343,6 +343,23 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         const pool = profiler.pool.allocator();
         const arena = session.arena.allocator();
 
+        if (msg.event == .source_location) {
+            const answer = msg.event.source_location;
+            const node = session.sources.get(answer.source) orelse return error.UnknownSource;
+
+            node.source = .{
+                .scope = try arena.dupe(u8, answer.location.scope),
+                .module = try arena.dupe(u8, answer.location.module),
+                .file = try arena.dupe(u8, answer.location.file),
+                .fn_name = try arena.dupe(u8, answer.location.fn_name),
+                .line = answer.location.line,
+                .column = answer.location.column,
+            };
+
+            log.debug("source={x} {s}:{d}:{d} {s}", .{ node.key, node.source.?.file, node.source.?.line, node.source.?.column, node.source.?.fn_name });
+            continue;
+        }
+
         const thread = session.threads.get(msg.thread_id) orelse thread: {
             const node = try arena.create(ThreadNode);
             node.* = .{ .key = msg.thread_id };
@@ -378,6 +395,7 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
                 break :event .{ .thread_name = name };
             },
             .leave_zone, .mark_frame => msg.event,
+            .source_location => unreachable,
         };
 
         const node = try arena.create(EventNode);

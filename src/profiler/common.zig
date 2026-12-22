@@ -114,6 +114,10 @@ pub const Event = union(enum) {
         buffer: []const u8,
     },
     leave_zone,
+    source_location: struct {
+        source: u64,
+        location: SourceLocation,
+    },
 };
 
 pub const SourceLocation = struct {
