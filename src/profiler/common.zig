@@ -49,6 +49,11 @@ pub const Initial = struct {
     name: []const u8,
 };
 
+pub const Request = union(enum) {
+    source: u64,
+    thread_name: u64,
+};
+
 pub const Reply = struct {
     status: Status,
 

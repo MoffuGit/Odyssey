@@ -24,7 +24,7 @@ pub var profiler: Profiler = undefined;
 
 const Profiler = struct {
     arena: ArenaAllocator,
-    pool: PoolAllocator(&.{ Connection, Session }),
+    pool: PoolAllocator(&.{ Connection, Session, SourceNode, ThreadNode, RequestNode }),
 
     addr: ?net.IpAddress,
 
@@ -69,9 +69,14 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    var iter = profiler.connections.iterator();
-    while (iter.next()) |connection| {
-        connection.deinit();
+    {
+        var iter = profiler.connections.iterator();
+        while (iter.next()) |connection| connection.deinit();
+    }
+
+    {
+        var iter = profiler.sessions.iterator();
+        while (iter.next()) |session| session.deinit();
     }
 
     if (profiler.state != .stopped) posix.close(profiler.fd);
@@ -139,6 +144,30 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
         if (connection.state != .terminating and connection.send_c.state == .idle) {
             const key = if (connection.session) |session| session.key else common.no_session;
+
+            if (connection.reply == null) {
+                if (connection.session) |session| {
+                    while (session.requests.first) |node| {
+                        const answered = switch (node.request) {
+                            .source => false,
+                            .thread_name => |id| session.threads.get(id).?.name != null,
+                        };
+
+                        if (!answered) {
+                            const size = serde.serializeBuffer(
+                                connection.send_buffer[common.header_size + connection.write ..],
+                                common.Request,
+                                node.request,
+                            ) catch break;
+
+                            connection.write += size;
+                        }
+
+                        session.requests.remove(node);
+                        profiler.pool.allocator().destroy(node);
+                    }
+                }
+            }
 
             if (connection.send_size == 0) {
                 if (connection.reply) |status| {
@@ -277,12 +306,7 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
 
     const session = try profiler.pool.allocator().create(Session);
-    session.* = .{
-        .key = undefined,
-        .connection = null,
-        .ended = false,
-        .sources = undefined,
-    };
+    try session.init();
 
     while (true) {
         global.io.random(&session.key);
@@ -316,23 +340,35 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         var msg: common.Message = undefined;
         try serde.deserialize(&reader, common.Message, &msg, t_arena);
 
+        const pool = profiler.pool.allocator();
+
+        const thread = session.threads.get(msg.thread_id) orelse thread: {
+            const node = try pool.create(ThreadNode);
+            node.* = .{ .key = msg.thread_id };
+            session.threads.insert(msg.thread_id, node);
+
+            const request = try pool.create(RequestNode);
+            request.* = .{ .request = .{ .thread_name = msg.thread_id } };
+            session.requests.append(request);
+
+            break :thread node;
+        };
+
         switch (msg.event) {
-            .enter_zone => |zone| log.debug(
-                "msg id={d} thread={d} ts={d} enter_zone source={x} str={s}",
-                .{
-                    msg.id,
-                    msg.thread_id,
-                    msg.timestamp.nanoseconds,
-                    zone.source,
-                    zone.buffer,
-                },
-            ),
-            .leave_zone => log.debug(
-                "msg id={d} thread={d} ts={d} leave_zone",
-                .{ msg.id, msg.thread_id, msg.timestamp.nanoseconds },
-            ),
-            .mark_frame => log.debug("frame mark", .{}),
-            .thread_name => |str| log.debug("thread name: {s}", .{str}),
+            .enter_zone => |zone| {
+                if (session.sources.get(zone.source) == null) {
+                    const node = try pool.create(SourceNode);
+                    node.* = .{ .key = zone.source };
+                    session.sources.insert(zone.source, node);
+
+                    const request = try pool.create(RequestNode);
+                    request.* = .{ .request = .{ .source = zone.source } };
+                    session.requests.append(request);
+                }
+            },
+            .leave_zone => {},
+            .mark_frame => {},
+            .thread_name => |str| thread.name = try session.arena.allocator().dupe(u8, str),
         }
     }
 
@@ -514,10 +550,33 @@ const Connection = struct {
 const Session = struct {
     next: ?*Session = null,
     prev: ?*Session = null,
+    arena: ArenaAllocator,
     key: common.SessionKey,
     connection: ?*Connection,
     sources: HashTable(u64, SourceNode, SourceNode.Context),
+    threads: HashTable(u64, ThreadNode, ThreadNode.Context),
+    requests: DoublyLinkedList(RequestNode),
     ended: bool,
+
+    pub fn init(self: *Session) !void {
+        self.* = .{
+            .arena = .init(global.gpa),
+            .key = undefined,
+            .connection = null,
+            .ended = false,
+            .sources = undefined,
+            .threads = undefined,
+            .requests = .empty,
+        };
+        errdefer self.arena.deinit();
+
+        try self.sources.init(1024, .{}, self.arena.allocator());
+        try self.threads.init(64, .{}, self.arena.allocator());
+    }
+
+    pub fn deinit(self: *Session) void {
+        self.arena.deinit();
+    }
 
     const Context = struct {
         pub fn hash(_: Context, key: common.SessionKey) u64 {
@@ -531,9 +590,9 @@ const Session = struct {
 };
 
 const SourceNode = struct {
-    next: ?*SourceNode,
-    prev: ?*SourceNode,
-    source: ?common.SourceLocation,
+    next: ?*SourceNode = null,
+    prev: ?*SourceNode = null,
+    source: ?common.SourceLocation = null,
     key: u64,
 
     pub const Context = struct {
@@ -544,4 +603,26 @@ const SourceNode = struct {
             return k == node.key;
         }
     };
+};
+
+const ThreadNode = struct {
+    next: ?*ThreadNode = null,
+    prev: ?*ThreadNode = null,
+    name: ?[]const u8 = null,
+    key: u64,
+
+    pub const Context = struct {
+        pub fn hash(_: @This(), k: u64) u64 {
+            return k;
+        }
+        pub fn eql(_: @This(), k: u64, node: *ThreadNode) bool {
+            return k == node.key;
+        }
+    };
+};
+
+const RequestNode = struct {
+    next: ?*RequestNode = null,
+    prev: ?*RequestNode = null,
+    request: common.Request,
 };

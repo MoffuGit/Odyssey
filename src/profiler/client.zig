@@ -188,7 +188,7 @@ fn __run(started: *Io.Event) !void {
 
     io.select(&loop);
 
-    profiler.waker = try io.await(&profiler.wake_c, __tick);
+    profiler.waker = try io.await(&profiler.wake_c, __wake);
 
     started.set(global.io);
 
@@ -234,7 +234,7 @@ pub fn processCommands() !void {
     }
 }
 
-fn __tick(c: *io.Completion, res: anyerror!void) void {
+fn __wake(c: *io.Completion, res: anyerror!void) void {
     res catch return;
     processCommands() catch {};
 
@@ -397,12 +397,14 @@ fn processPayload() !void {
 
         const header = try common.getHeader(buffer);
 
-        assert(header.kind == .reply);
-
         const packet_size = common.header_size + header.payload_size;
         if (buffer.len < packet_size) break;
 
-        try processReply(header, buffer[common.header_size..packet_size]);
+        switch (header.kind) {
+            .reply => try processReply(header, buffer[common.header_size..packet_size]),
+            .request => try processRequest(buffer[common.header_size..packet_size]),
+            else => unreachable,
+        }
 
         offset += packet_size;
     }
@@ -410,6 +412,19 @@ fn processPayload() !void {
     const rest = profiler.recv_buffer[offset..profiler.recv_size];
     @memmove(profiler.recv_buffer[0..rest.len], rest);
     profiler.recv_size = rest.len;
+}
+
+fn processRequest(payload: []u8) !void {
+    var reader: Io.Reader = .fixed(payload);
+    while (reader.bufferedLen() > 0) {
+        var request: common.Request = undefined;
+        try serde.deserialize(&reader, common.Request, &request, .failing);
+
+        switch (request) {
+            .source => |source| log.debug("request source={x}", .{source}),
+            .thread_name => |id| log.debug("request thread_name id={d}", .{id}),
+        }
+    }
 }
 
 fn processReply(header: common.Header, payload: []u8) !void {
@@ -425,14 +440,6 @@ fn processReply(header: common.Header, payload: []u8) !void {
             discard();
 
             profiler.state = .recording;
-
-            if (!profiler.ending) {
-                var it = profiler.threads.load(.acquire);
-                while (it) |t| : (it = t.next) {
-                    const len = t.name_len.load(.acquire);
-                    if (len > 0) _ = appendEvent(t.id, .{ .thread_name = t.name[0..len] });
-                }
-            }
         },
         .unknown_session, .session_finished => {
             log.warn("Session rejected status={s}", .{@tagName(reply.status)});
@@ -518,21 +525,6 @@ fn socket() !posix.fd_t {
     try common.setSocketOptions(fd);
 
     return fd;
-}
-
-fn appendEvent(thread_id: u64, evt: common.Event) bool {
-    const size = serde.serializeBuffer(
-        profiler.send_buffer[common.header_size + profiler.write ..],
-        common.Message,
-        .{
-            .id = 0,
-            .thread_id = thread_id,
-            .timestamp = .now(global.io, .awake),
-            .event = evt,
-        },
-    ) catch return false;
-    profiler.write += size;
-    return true;
 }
 
 fn drain() bool {
