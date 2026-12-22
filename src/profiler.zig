@@ -24,7 +24,7 @@ pub var profiler: Profiler = undefined;
 
 const Profiler = struct {
     arena: ArenaAllocator,
-    pool: PoolAllocator(&.{ Connection, Session, SourceNode, ThreadNode, RequestNode }),
+    pool: PoolAllocator(&.{ Connection, Session, RequestNode }),
 
     addr: ?net.IpAddress,
 
@@ -341,9 +341,10 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         try serde.deserialize(&reader, common.Message, &msg, t_arena);
 
         const pool = profiler.pool.allocator();
+        const arena = session.arena.allocator();
 
         const thread = session.threads.get(msg.thread_id) orelse thread: {
-            const node = try pool.create(ThreadNode);
+            const node = try arena.create(ThreadNode);
             node.* = .{ .key = msg.thread_id };
             session.threads.insert(msg.thread_id, node);
 
@@ -354,10 +355,10 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
             break :thread node;
         };
 
-        switch (msg.event) {
-            .enter_zone => |zone| {
+        const event: common.Event = switch (msg.event) {
+            .enter_zone => |zone| event: {
                 if (session.sources.get(zone.source) == null) {
-                    const node = try pool.create(SourceNode);
+                    const node = try arena.create(SourceNode);
                     node.* = .{ .key = zone.source };
                     session.sources.insert(zone.source, node);
 
@@ -365,11 +366,23 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
                     request.* = .{ .request = .{ .source = zone.source } };
                     session.requests.append(request);
                 }
+
+                break :event .{ .enter_zone = .{
+                    .source = zone.source,
+                    .buffer = try arena.dupe(u8, zone.buffer),
+                } };
             },
-            .leave_zone => {},
-            .mark_frame => {},
-            .thread_name => |str| thread.name = try session.arena.allocator().dupe(u8, str),
-        }
+            .thread_name => |str| event: {
+                const name = try arena.dupe(u8, str);
+                thread.name = name;
+                break :event .{ .thread_name = name };
+            },
+            .leave_zone, .mark_frame => msg.event,
+        };
+
+        const node = try arena.create(EventNode);
+        node.* = .{ .id = msg.id, .timestamp = msg.timestamp, .event = event };
+        thread.events.append(node);
     }
 
     if (header.end) {
@@ -575,6 +588,7 @@ const Session = struct {
     }
 
     pub fn deinit(self: *Session) void {
+        while (self.requests.popFirst()) |node| profiler.pool.allocator().destroy(node);
         self.arena.deinit();
     }
 
@@ -609,6 +623,7 @@ const ThreadNode = struct {
     next: ?*ThreadNode = null,
     prev: ?*ThreadNode = null,
     name: ?[]const u8 = null,
+    events: DoublyLinkedList(EventNode) = .empty,
     key: u64,
 
     pub const Context = struct {
@@ -619,6 +634,14 @@ const ThreadNode = struct {
             return k == node.key;
         }
     };
+};
+
+const EventNode = struct {
+    next: ?*EventNode = null,
+    prev: ?*EventNode = null,
+    id: u64,
+    timestamp: Io.Timestamp,
+    event: common.Event,
 };
 
 const RequestNode = struct {
