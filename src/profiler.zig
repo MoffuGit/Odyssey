@@ -7,7 +7,6 @@ const assert = std.debug.assert;
 const common = @import("prof").common;
 const profiler_message_size_max = common.message_size_max;
 
-const constants = @import("constants.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
@@ -31,7 +30,6 @@ const Profiler = struct {
     fd: posix.fd_t,
     accept_c: io.Completion,
     cancel_c: io.Completion,
-    deadline_c: io.Completion,
     waker: io.Waker,
     wake_c: io.Completion,
 
@@ -56,7 +54,6 @@ pub fn init() !void {
         .fd = undefined,
         .accept_c = .noop,
         .cancel_c = .noop,
-        .deadline_c = .noop,
         .waker = .noop,
         .wake_c = .noop,
         .connections = .empty,
@@ -131,20 +128,9 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
     res catch return;
 
     const pool = profiler.pool.allocator();
-    const now: Io.Timestamp = .now(global.io, .awake);
-    var deadline_next: ?Io.Timestamp = null;
 
     var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
-        if (connection.state == .open and connection.session == null) {
-            if (now.compare(.gte, connection.deadline)) {
-                log.warn("Handshake timed out", .{});
-                connection.state = .shutdown;
-            } else if (deadline_next == null) {
-                deadline_next = connection.deadline;
-            }
-        }
-
         if (connection.state == .shutdown) connection.shutdown();
 
         if (connection.state == .terminating and
@@ -208,22 +194,9 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
     }
 
-    if (profiler.deadline_c.state == .idle) {
-        if (profiler.state == .active) {
-            if (deadline_next) |deadline| {
-                const ns = now.durationTo(deadline).nanoseconds;
-                const ms: u64 = @intCast(@divFloor(ns + std.time.ns_per_ms - 1, std.time.ns_per_ms));
-                io.timer(&profiler.deadline_c, __deadline, ms);
-            }
-        }
-    } else if (profiler.state == .stopping and profiler.cancel_c.state == .idle) {
-        io.cancel(&profiler.cancel_c, __cancel, &profiler.deadline_c);
-    }
-
     if (profiler.state == .stopping and
         profiler.accept_c.state == .idle and
         profiler.cancel_c.state == .idle and
-        profiler.deadline_c.state == .idle and
         profiler.connections.is_empty())
     {
         posix.close(profiler.fd);
@@ -471,12 +444,8 @@ fn accept(fd: posix.fd_t) !*Connection {
     return connection;
 }
 
-fn __deadline(_: *io.Completion, _: anyerror!void) void {
-    wake();
-}
-
 fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
-    const connection: *Connection = @alignCast(@fieldParentPtr("recv_c", c));
+    const connection: *Connection = @fieldParentPtr("recv_c", c);
 
     var should_shutdown = connection.state == .open;
 
@@ -515,7 +484,7 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
 }
 
 fn __send(c: *io.Completion, res: io.SendError!usize) void {
-    const connection: *Connection = @alignCast(@fieldParentPtr("send_c", c));
+    const connection: *Connection = @fieldParentPtr("send_c", c);
 
     if (connection.state == .open) {
         if (res) |n| {
@@ -552,7 +521,6 @@ const Connection = struct {
     prev: ?*Connection = null,
     fd: posix.fd_t,
     state: enum { open, shutdown, terminating },
-    deadline: Io.Timestamp,
     recv_c: io.Completion,
     send_c: io.Completion,
     recv_buffer: [profiler_message_size_max]u8,
@@ -567,9 +535,6 @@ const Connection = struct {
         self.* = .{
             .fd = fd,
             .state = .open,
-            .deadline = Io.Timestamp.now(global.io, .awake).addDuration(
-                .fromMilliseconds(constants.profiler_handshake_timeout_ms),
-            ),
             .recv_c = .noop,
             .send_c = .noop,
             .recv_buffer = undefined,
