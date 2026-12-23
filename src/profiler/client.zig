@@ -52,7 +52,6 @@ const Profiler = struct {
     addr: net.IpAddress,
     fd: posix.fd_t,
     backoff_ms: u64,
-    link_c: io.Completion,
     recv_c: io.Completion,
     send_c: io.Completion,
     recv_buffer: []u8,
@@ -69,6 +68,7 @@ const Profiler = struct {
 
 const State = enum {
     idle,
+    backoff,
     connecting,
     starting,
     recording,
@@ -104,7 +104,6 @@ pub fn init() !void {
         .addr = undefined,
         .fd = undefined,
         .backoff_ms = backoff_min_ms,
-        .link_c = .noop,
         .recv_c = .noop,
         .send_c = .noop,
         .recv_buffer = undefined,
@@ -199,8 +198,9 @@ fn __run(started: *Io.Event) !void {
 
     recording.store(false, .release);
 
-    if (profiler.state != .idle) {
-        posix.close(profiler.fd);
+    switch (profiler.state) {
+        .idle, .backoff => {},
+        else => posix.close(profiler.fd),
     }
 }
 
@@ -244,7 +244,6 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
     }
 
     if (profiler.state == .terminating and
-        profiler.link_c.state == .idle and
         profiler.recv_c.state == .idle and
         profiler.send_c.state == .idle)
     {
@@ -262,7 +261,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
     switch (profiler.state) {
         .idle => {
-            if (profiler.link_c.state == .idle and (profiler.session != null or profiler.session_name != null)) {
+            if (profiler.session != null or profiler.session_name != null) {
                 if (socket()) |fd| {
                     if (profiler.session) |session| {
                         if (profiler.send_size == 0) {
@@ -297,7 +296,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                     profiler.recv_size = 0;
                     profiler.state = .connecting;
 
-                    io.connect(&profiler.link_c, __connect, profiler.fd, profiler.addr);
+                    io.connect(&profiler.recv_c, __connect, profiler.fd, profiler.addr);
                 } else |err| {
                     log.err("Socket err={}", .{err});
                     backoff();
@@ -332,8 +331,8 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
     recording.store(profiler.session != null and !profiler.ending, .release);
 
-    if (profiler.quitting and profiler.state == .idle) {
-        if (profiler.session == null or profiler.link_c.state == .idle) {
+    if (profiler.quitting) {
+        if (profiler.state == .idle or (profiler.state == .backoff and profiler.session == null)) {
             io.stop();
         }
     }
@@ -361,18 +360,19 @@ fn disconnect(keep_session: bool) void {
 fn connected() bool {
     return switch (profiler.state) {
         .starting, .recording => true,
-        .idle, .connecting, .disconnecting, .terminating => false,
+        .idle, .backoff, .connecting, .disconnecting, .terminating => false,
     };
 }
 
 fn backoff() void {
-    profiler.state = .idle;
-    io.timer(&profiler.link_c, __backoff, profiler.backoff_ms);
+    profiler.state = .backoff;
+    io.timer(&profiler.recv_c, __backoff, profiler.backoff_ms);
     profiler.backoff_ms = @min(profiler.backoff_ms * 2, backoff_max_ms);
 }
 
 fn __backoff(_: *io.Completion, _: anyerror!void) void {
-    assert(profiler.state == .idle);
+    assert(profiler.state == .backoff);
+    profiler.state = .idle;
 
     wake();
 }
