@@ -198,9 +198,8 @@ fn __run(started: *Io.Event) !void {
 
     recording.store(false, .release);
 
-    switch (profiler.state) {
-        .idle => {},
-        else => posix.close(profiler.fd),
+    if (profiler.state != .idle) {
+        posix.close(profiler.fd);
     }
 }
 
@@ -252,13 +251,11 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
             backoff();
         } else {
-            posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch |err| {
-                if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
-            };
+            posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch {};
         }
     }
 
-    var end = false;
+    var should_end = false;
 
     switch (profiler.state) {
         .idle => {
@@ -296,6 +293,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                     profiler.fd = fd;
                     profiler.recv_size = 0;
                     profiler.state = .connecting;
+
                     io.connect(&profiler.link_c, __connect, profiler.fd, profiler.addr);
                 } else |err| {
                     log.err("Socket err={}", .{err});
@@ -303,15 +301,15 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 }
             }
         },
-        .recording => end = drain() and profiler.ending,
+        .recording => should_end = drain() and profiler.ending,
         else => {},
     }
 
     if (connected() and profiler.send_c.state == .idle) {
-        if (profiler.send_size == 0 and (profiler.write > 0 or end)) {
+        if (profiler.send_size == 0 and (profiler.write > 0 or should_end)) {
             common.putHeader(profiler.send_buffer, .{
                 .kind = .events,
-                .end = end,
+                .end = should_end,
                 .session = profiler.session.?,
                 .payload_size = profiler.write,
             });
@@ -319,18 +317,23 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
             profiler.send_size = common.header_size + profiler.write;
         }
 
-        if (profiler.send_size > 0) io.send(&profiler.send_c, __send, profiler.fd, profiler.send_buffer[0..profiler.send_size]);
+        if (profiler.send_size > 0) {
+            io.send(
+                &profiler.send_c,
+                __send,
+                profiler.fd,
+                profiler.send_buffer[0..profiler.send_size],
+            );
+        }
     }
 
     recording.store(profiler.session != null and !profiler.ending, .release);
 
-    var stop = false;
-
-    if (profiler.quitting) {
-        if (profiler.state == .idle and (profiler.session == null or profiler.link_c.state == .idle)) stop = true;
+    if (profiler.quitting and profiler.state == .idle) {
+        if (profiler.session == null or profiler.link_c.state == .idle) {
+            io.stop();
+        }
     }
-
-    if (stop) io.stop();
 
     io.submit(c);
 }
@@ -420,37 +423,35 @@ fn processRequest(payload: []u8) !void {
         var request: common.Request = undefined;
         try serde.deserialize(&reader, common.Request, &request, .failing);
 
-        const answered = switch (request) {
-            .source => |source| answer: {
-                log.debug("request source={x}", .{source});
-
+        switch (request) {
+            .source => |source| {
                 const location: *const common.SourceLocation = @ptrFromInt(@as(usize, @intCast(source)));
-                break :answer appendEvent(0, .{ .source_location = .{
+
+                appendEvent(0, .{ .source_location = .{
                     .source = source,
                     .location = location.*,
-                } });
+                } }) catch |err| log.err("Append source location err={}", .{err});
             },
-            .thread_name => |id| answer: {
-                log.debug("request thread_name id={d}", .{id});
-
-                var it = profiler.threads.load(.acquire);
-                const t = while (it) |t| : (it = t.next) {
-                    if (t.id == id) break t;
-                } else break :answer true;
-
-                const len = t.name_len.load(.acquire);
-                if (len == 0) break :answer true;
-
-                break :answer appendEvent(id, .{ .thread_name = t.name[0..len] });
+            .thread_name => |id| {
+                var iter = profiler.threads.load(.acquire);
+                while (iter) |t| : (iter = t.next) {
+                    if (t.id == id) {
+                        const len = t.name_len.load(.acquire);
+                        if (len > 0) {
+                            appendEvent(id, .{
+                                .thread_name = t.name[0..len],
+                            }) catch |err| log.err("Append thread name err={}", .{err});
+                        }
+                        break;
+                    }
+                } else return error.WrongThreadId;
             },
-        };
-
-        if (!answered) log.warn("Send buffer full, dropped answer to {s} request", .{@tagName(request)});
+        }
     }
 }
 
-fn appendEvent(thread_id: u64, evt: common.Event) bool {
-    const size = serde.serializeBuffer(
+fn appendEvent(thread_id: u64, evt: common.Event) serde.SerializeError!void {
+    const size = try serde.serializeBuffer(
         profiler.send_buffer[common.header_size + profiler.write ..],
         common.Message,
         .{
@@ -458,9 +459,8 @@ fn appendEvent(thread_id: u64, evt: common.Event) bool {
             .thread_id = thread_id,
             .event = evt,
         },
-    ) catch return false;
+    );
     profiler.write += size;
-    return true;
 }
 
 fn processReply(header: common.Header, payload: []u8) !void {

@@ -29,13 +29,17 @@ pub fn encodedSize(comptime T: type) usize {
     };
 }
 
-pub fn serializeBuffer(buffer: []u8, comptime T: type, value: T) !usize {
+pub const SerializeError = Io.Writer.Error;
+
+pub const DeserializeError = Io.Reader.Error || Allocator.Error || error{UnexpectedData};
+
+pub fn serializeBuffer(buffer: []u8, comptime T: type, value: T) SerializeError!usize {
     var writer: Io.Writer = .fixed(buffer);
     try serialize(&writer, T, value);
     return writer.end;
 }
 
-pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
+pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) SerializeError!void {
     switch (@typeInfo(T)) {
         .void => {},
         .bool => try writer.writeByte(@intFromBool(value)),
@@ -108,13 +112,13 @@ pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) !void {
     }
 }
 
-pub fn deserializeBuffer(buffer: []u8, comptime T: type, target: *T, allocator: Allocator) !usize {
+pub fn deserializeBuffer(buffer: []u8, comptime T: type, target: *T, allocator: Allocator) DeserializeError!usize {
     var reader: Io.Reader = .fixed(buffer);
     try deserialize(&reader, T, target, allocator);
     return reader.end;
 }
 
-pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: Allocator) !void {
+pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: Allocator) DeserializeError!void {
     switch (@typeInfo(T)) {
         .void => target.* = {},
         .bool => target.* = (try reader.takeByte()) != 0,
