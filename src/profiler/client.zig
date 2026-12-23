@@ -73,6 +73,7 @@ const State = enum {
     starting,
     recording,
     disconnecting,
+    terminating,
 };
 
 const Cmd = union(enum) {
@@ -238,21 +239,23 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
     processCommands() catch {};
 
     if (profiler.state == .disconnecting) {
-        if (profiler.link_c.state == .idle and
-            profiler.recv_c.state == .idle and
-            profiler.send_c.state == .idle)
-        {
-            posix.close(profiler.fd);
+        posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch {};
+        profiler.state = .terminating;
+    }
 
-            if (profiler.session == null) {
-                profiler.write = 0;
-                profiler.send_size = 0;
-            }
+    if (profiler.state == .terminating and
+        profiler.link_c.state == .idle and
+        profiler.recv_c.state == .idle and
+        profiler.send_c.state == .idle)
+    {
+        posix.close(profiler.fd);
 
-            backoff();
-        } else {
-            posix.shutdown(profiler.fd, posix.SHUT.RDWR) catch {};
+        if (profiler.session == null) {
+            profiler.write = 0;
+            profiler.send_size = 0;
         }
+
+        backoff();
     }
 
     var should_end = false;
@@ -358,7 +361,7 @@ fn disconnect(keep_session: bool) void {
 fn connected() bool {
     return switch (profiler.state) {
         .starting, .recording => true,
-        .idle, .connecting, .disconnecting => false,
+        .idle, .connecting, .disconnecting, .terminating => false,
     };
 }
 
@@ -490,7 +493,7 @@ fn processReply(header: common.Header, payload: []u8) !void {
 }
 
 fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
-    if (profiler.state != .disconnecting) {
+    if (connected()) {
         if (res) |n| {
             if (n == 0) {
                 disconnect(false);
@@ -517,7 +520,7 @@ fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
 }
 
 fn __send(c: *io.Completion, res: io.SendError!usize) void {
-    if (profiler.state != .disconnecting) {
+    if (connected()) {
         if (res) |n| {
             const rest = c.operation.send.buffer.slice[n..];
 
