@@ -456,7 +456,6 @@ fn appendEvent(thread_id: u64, evt: common.Event) bool {
         .{
             .id = 0,
             .thread_id = thread_id,
-            .timestamp = .now(global.io, .awake),
             .event = evt,
         },
     ) catch return false;
@@ -609,7 +608,6 @@ fn pushMsg(evt: common.Event) void {
     const size = serde.serializeBuffer(&buffer, common.Message, .{
         .id = t.next_msg_id,
         .thread_id = t.id,
-        .timestamp = .now(global.io, .awake),
         .event = evt,
     }) catch return log.warn("profiler message too large, dropped", .{});
 
@@ -670,6 +668,7 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
             const str = mem.print(buffer, format, args) catch unreachable;
 
             pushMsg(.{ .enter_zone = .{
+                .timestamp = .now(global.io, .awake),
                 .source = @intCast(@intFromPtr(&location)),
                 .buffer = str,
             } });
@@ -682,11 +681,11 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
         }
 
         pub fn leave() void {
-            pushMsg(.leave_zone);
+            pushMsg(.{ .leave_zone = .now(global.io, .awake) });
         }
 
         pub fn markFrame() void {
-            pushMsg(.mark_frame);
+            pushMsg(.{ .mark_frame = .now(global.io, .awake) });
         }
 
         pub fn setThreadName(comptime format: []const u8, args: anytype) void {

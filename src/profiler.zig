@@ -243,7 +243,10 @@ fn shutdown(connection: *Connection) void {
     assert(connection.state != .terminating);
 
     if (connection.session) |session| {
-        if (session.connection == connection) session.connection = null;
+        if (session.connection == connection) {
+            session.connection = null;
+            if (!session.ended) session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
+        }
     }
     connection.session = null;
 
@@ -372,8 +375,8 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
             break :thread node;
         };
 
-        const event: common.Event = switch (msg.event) {
-            .enter_zone => |zone| event: {
+        switch (msg.event) {
+            .enter_zone => |zone| {
                 if (session.sources.get(zone.source) == null) {
                     const node = try arena.create(SourceNode);
                     node.* = .{ .key = zone.source };
@@ -384,23 +387,37 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
                     session.requests.append(request);
                 }
 
-                break :event .{ .enter_zone = .{
-                    .source = zone.source,
-                    .buffer = try arena.dupe(u8, zone.buffer),
-                } };
-            },
-            .thread_name => |str| event: {
-                const name = try arena.dupe(u8, str);
-                thread.name = name;
-                break :event .{ .thread_name = name };
-            },
-            .leave_zone, .mark_frame => msg.event,
-            .source_location => unreachable,
-        };
+                const node = try arena.create(Node);
+                node.* = .{
+                    .parent = thread.current,
+                    .start = zone.timestamp,
+                    .kind = .{ .zone = .{
+                        .id = msg.id,
+                        .source = zone.source,
+                        .buffer = try arena.dupe(u8, zone.buffer),
+                    } },
+                };
 
-        const node = try arena.create(EventNode);
-        node.* = .{ .id = msg.id, .timestamp = msg.timestamp, .event = event };
-        thread.events.append(node);
+                if (thread.current) |parent| parent.childrens.append(node) else thread.root.append(node);
+                thread.current = node;
+                thread.last = zone.timestamp;
+            },
+            .leave_zone => |timestamp| {
+                if (thread.current) |zone| {
+                    zone.end = timestamp;
+                    thread.current = zone.parent;
+                }
+                thread.last = timestamp;
+            },
+            .thread_name => |str| thread.name = try arena.dupe(u8, str),
+            .mark_frame => |timestamp| {
+                const node = try arena.create(FrameNode);
+                node.* = .{ .timestamp = timestamp };
+                thread.frames.append(node);
+                thread.last = timestamp;
+            },
+            .source_location => unreachable,
+        }
     }
 
     if (header.end) {
@@ -605,6 +622,19 @@ const Session = struct {
         try self.threads.init(64, .{}, self.arena.allocator());
     }
 
+    pub fn disconnected(self: *Session) !void {
+        var iter = self.threads.iterator();
+        while (iter.next()) |thread| {
+            const last = thread.last orelse continue;
+
+            while (thread.current) |zone| : (thread.current = zone.parent) zone.end = last;
+
+            const node = try self.arena.allocator().create(Node);
+            node.* = .{ .start = last, .end = last, .kind = .disconnect };
+            thread.root.append(node);
+        }
+    }
+
     pub fn deinit(self: *Session) void {
         while (self.requests.popFirst()) |node| profiler.pool.allocator().destroy(node);
         self.arena.deinit();
@@ -641,7 +671,10 @@ const ThreadNode = struct {
     next: ?*ThreadNode = null,
     prev: ?*ThreadNode = null,
     name: ?[]const u8 = null,
-    events: DoublyLinkedList(EventNode) = .empty,
+    root: DoublyLinkedList(Node) = .empty,
+    current: ?*Node = null,
+    frames: DoublyLinkedList(FrameNode) = .empty,
+    last: ?Io.Timestamp = null,
     key: u64,
 
     pub const Context = struct {
@@ -654,12 +687,29 @@ const ThreadNode = struct {
     };
 };
 
-const EventNode = struct {
-    next: ?*EventNode = null,
-    prev: ?*EventNode = null,
-    id: u64,
+const Node = struct {
+    next: ?*Node = null,
+    prev: ?*Node = null,
+    parent: ?*Node = null,
+    childrens: DoublyLinkedList(Node) = .empty,
+    start: Io.Timestamp,
+    end: ?Io.Timestamp = null,
+    kind: Kind,
+
+    const Kind = union(enum) {
+        zone: struct {
+            id: u64,
+            source: u64,
+            buffer: []const u8,
+        },
+        disconnect,
+    };
+};
+
+const FrameNode = struct {
+    next: ?*FrameNode = null,
+    prev: ?*FrameNode = null,
     timestamp: Io.Timestamp,
-    event: common.Event,
 };
 
 const RequestNode = struct {

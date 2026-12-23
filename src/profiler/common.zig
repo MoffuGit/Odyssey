@@ -102,18 +102,18 @@ pub fn getHeader(buffer: []u8) !Header {
 pub const Message = struct {
     id: u64,
     thread_id: u64,
-    timestamp: Timestamp,
     event: Event,
 };
 
 pub const Event = union(enum) {
-    mark_frame,
+    mark_frame: Timestamp,
     thread_name: []const u8,
     enter_zone: struct {
+        timestamp: Timestamp,
         source: u64,
         buffer: []const u8,
     },
-    leave_zone,
+    leave_zone: Timestamp,
     source_location: struct {
         source: u64,
         location: SourceLocation,
