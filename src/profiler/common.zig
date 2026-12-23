@@ -115,7 +115,7 @@ pub const Event = union(enum) {
     },
     leave_zone: Timestamp,
     source_location: struct {
-        source: u64,
+        key: u64,
         location: SourceLocation,
     },
 };

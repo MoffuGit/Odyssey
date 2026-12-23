@@ -346,23 +346,6 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         const pool = profiler.pool.allocator();
         const arena = session.arena.allocator();
 
-        if (msg.event == .source_location) {
-            const answer = msg.event.source_location;
-            const node = session.sources.get(answer.source) orelse return error.UnknownSource;
-
-            node.source = .{
-                .scope = try arena.dupe(u8, answer.location.scope),
-                .module = try arena.dupe(u8, answer.location.module),
-                .file = try arena.dupe(u8, answer.location.file),
-                .fn_name = try arena.dupe(u8, answer.location.fn_name),
-                .line = answer.location.line,
-                .column = answer.location.column,
-            };
-
-            log.debug("source={x} {s}:{d}:{d} {s}", .{ node.key, node.source.?.file, node.source.?.line, node.source.?.column, node.source.?.fn_name });
-            continue;
-        }
-
         const thread = session.threads.get(msg.thread_id) orelse thread: {
             const node = try arena.create(ThreadNode);
             node.* = .{ .key = msg.thread_id };
@@ -418,7 +401,21 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
                 thread.frames.append(node);
                 thread.last = timestamp;
             },
-            .source_location => unreachable,
+            .source_location => {
+                const source = msg.event.source_location;
+                const node = session.sources.get(source.key) orelse return error.UnknownSource;
+
+                node.source = .{
+                    .scope = try arena.dupe(u8, source.location.scope),
+                    .module = try arena.dupe(u8, source.location.module),
+                    .file = try arena.dupe(u8, source.location.file),
+                    .fn_name = try arena.dupe(u8, source.location.fn_name),
+                    .line = source.location.line,
+                    .column = source.location.column,
+                };
+
+                log.debug("source={x} {s}:{d}:{d} {s}", .{ node.key, node.source.?.file, node.source.?.line, node.source.?.column, node.source.?.fn_name });
+            },
         }
     }
 
@@ -467,22 +464,7 @@ fn accept(fd: posix.fd_t) !*Connection {
 
     try common.setSocketOptions(fd);
 
-    connection.* = .{
-        .fd = fd,
-        .state = .open,
-        .deadline = Io.Timestamp.now(global.io, .awake).addDuration(
-            .fromMilliseconds(constants.profiler_handshake_timeout_ms),
-        ),
-        .recv_c = .noop,
-        .send_c = .noop,
-        .recv_buffer = undefined,
-        .recv_size = 0,
-        .send_buffer = undefined,
-        .send_size = 0,
-        .write = 0,
-        .reply = null,
-        .session = null,
-    };
+    connection.init(fd);
 
     profiler.connections.append(connection);
 
@@ -580,6 +562,25 @@ const Connection = struct {
     write: usize,
     reply: ?common.Reply.Status,
     session: ?*Session,
+
+    pub fn init(self: *Connection, fd: posix.fd_t) void {
+        self.* = .{
+            .fd = fd,
+            .state = .open,
+            .deadline = Io.Timestamp.now(global.io, .awake).addDuration(
+                .fromMilliseconds(constants.profiler_handshake_timeout_ms),
+            ),
+            .recv_c = .noop,
+            .send_c = .noop,
+            .recv_buffer = undefined,
+            .recv_size = 0,
+            .send_buffer = undefined,
+            .send_size = 0,
+            .write = 0,
+            .reply = null,
+            .session = null,
+        };
+    }
 
     pub fn deinit(self: *Connection) void {
         posix.close(self.fd);

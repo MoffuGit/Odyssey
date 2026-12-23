@@ -431,7 +431,7 @@ fn processRequest(payload: []u8) !void {
                 const location: *const common.SourceLocation = @ptrFromInt(@as(usize, @intCast(source)));
 
                 appendEvent(0, .{ .source_location = .{
-                    .source = source,
+                    .key = source,
                     .location = location.*,
                 } }) catch |err| log.err("Append source location err={}", .{err});
             },
