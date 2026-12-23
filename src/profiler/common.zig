@@ -28,6 +28,7 @@ pub const no_session: SessionKey = @splat(0);
 pub const reply_size = serde.encodedSize(Reply);
 pub const header_size = serde.encodedSize(Header);
 pub const initial_size_max = 512;
+pub const session_name_max = 256;
 
 pub const Header = struct {
     magic: [4]u8,

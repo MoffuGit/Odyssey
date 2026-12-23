@@ -5,6 +5,8 @@ const Io = std.Io;
 const testing = std.testing;
 const assert = std.debug.assert;
 
+const common = @import("prof").common;
+
 const Bench = @import("bench.zig");
 const constants = @import("constants.zig");
 const entities_capacity = constants.entities_capacity;
@@ -29,10 +31,10 @@ const serde = @import("serde.zig");
 const log = std.log.scoped(.core);
 
 var core: Core = undefined;
-var control: Control = undefined;
+pub var control: Control = undefined;
 
 pub const Core = struct {
-    pool: PoolAllocator(&.{Worktree}),
+    pool: PoolAllocator(&.{ Worktree, ProfilerSession }),
     arena: heap.ArenaAllocator,
 
     commands: SinglyLinkedList(Command),
@@ -43,6 +45,7 @@ pub const Core = struct {
     frame: u64,
 
     worktree_cache: HashTable(Key, Worktree, Worktree.Context),
+    session_cache: HashTable(Key, ProfilerSession, ProfilerSession.Context),
 };
 
 const Control = struct {
@@ -65,6 +68,7 @@ pub fn init() !void {
         .pool = undefined,
         .arena = .init(global.gpa),
         .worktree_cache = undefined,
+        .session_cache = undefined,
         .frame = 0,
         .entities = undefined,
         .root = undefined,
@@ -95,6 +99,7 @@ pub fn init() !void {
     control.entities = try .init(arena, entities_capacity);
     core.entities = try .init(arena, entities_capacity);
     try core.worktree_cache.init(64, .{}, arena);
+    try core.session_cache.init(64, .{}, arena);
 
     const root = try control.entities.reserve();
     control.entities.insert(root, .{ .key = root, .kind = .root });
@@ -254,6 +259,7 @@ pub fn processEvents() !void {
                 const entity = core.entities.getMut(key) orelse continue;
 
                 if (core.worktree_cache.remove(key)) |cached| pool.destroy(cached);
+                if (core.session_cache.remove(key)) |cached| pool.destroy(cached);
 
                 unlink(entity);
                 _ = core.entities.remove(key);
@@ -271,6 +277,24 @@ pub fn processEvents() !void {
                 };
 
                 entry.generation = data.generation;
+                entry.status = data.status;
+            },
+            .profiler_session => |data| {
+                const entry = core.session_cache.get(data.key) orelse blk: {
+                    const entry = try pool.create(ProfilerSession);
+                    entry.* = .{
+                        .key = data.key,
+                        .name_buffer = undefined,
+                        .name_len = 0,
+                        .status = undefined,
+                    };
+                    core.session_cache.insert(data.key, entry);
+                    break :blk entry;
+                };
+
+                assert(data.name.len <= entry.name_buffer.len);
+                @memcpy(entry.name_buffer[0..data.name.len], data.name);
+                entry.name_len = @intCast(data.name.len);
                 entry.status = data.status;
             },
         }
@@ -295,6 +319,10 @@ pub fn worktree(key: Key) ?*const Worktree {
     return core.worktree_cache.get(key);
 }
 
+pub fn profilerSession(key: Key) ?*const ProfilerSession {
+    return core.session_cache.get(key);
+}
+
 pub fn pushCmd(params: Params) !void {
     const arena = core.frame_arena.allocator();
     const cmd = try arena.create(Command);
@@ -308,7 +336,7 @@ pub fn pushCmd(params: Params) !void {
     core.commands.append(cmd);
 }
 
-fn insert(parent: *Entity, kind: EntityKind) !Key {
+pub fn insert(parent: *Entity, kind: EntityKind) !Key {
     const key = try control.entities.reserve();
     control.entities.insert(key, .{ .key = key, .kind = kind });
     link(parent, control.entities.get(key) orelse unreachable);
@@ -318,7 +346,7 @@ fn insert(parent: *Entity, kind: EntityKind) !Key {
     return key;
 }
 
-fn remove(entity: *Entity) void {
+pub fn remove(entity: *Entity) void {
     while (entity.childrens.first) |child| remove(child);
 
     unlink(entity);
@@ -387,6 +415,11 @@ pub const Event = union(enum) {
         generation: u64,
         status: scanner.Status,
     },
+    profiler_session: struct {
+        key: Key,
+        name: []const u8,
+        status: profiler.Status,
+    },
 };
 
 pub const Params = union(enum) {
@@ -424,6 +457,23 @@ pub const Worktree = struct {
 
     generation: u64,
     status: scanner.Status,
+
+    pub const Context = Key.Context;
+};
+
+pub const ProfilerSession = struct {
+    next: ?*ProfilerSession = null,
+    prev: ?*ProfilerSession = null,
+
+    key: Key,
+
+    name_buffer: [common.session_name_max]u8,
+    name_len: u16,
+    status: profiler.Status,
+
+    pub fn name(self: *const ProfilerSession) []const u8 {
+        return self.name_buffer[0..self.name_len];
+    }
 
     pub const Context = Key.Context;
 };

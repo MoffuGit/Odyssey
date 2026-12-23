@@ -7,6 +7,7 @@ const testing = std.testing;
 
 const cfg = @import("config.zig");
 const core = @import("core.zig");
+const constants = @import("constants.zig");
 const datastruct = @import("datastruct.zig");
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
@@ -72,6 +73,8 @@ pub fn deinit() void {
 
 pub fn run() !void {
     _ = try cfg.insert(cfg.root(), "workspace");
+
+    try core.pushCmd(.{ .start_profiler = constants.profiler_addr });
 
     try io.run(.until_done);
 }

@@ -7,9 +7,11 @@ const assert = std.debug.assert;
 const common = @import("prof").common;
 const profiler_message_size_max = common.message_size_max;
 
+const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
+const Key = datastruct.slotmap.Key;
 const global = @import("global.zig");
 const io = @import("io.zig");
 const net = io.net;
@@ -43,6 +45,12 @@ const State = enum {
     stopped,
     active,
     stopping,
+};
+
+pub const Status = enum {
+    connected,
+    disconnected,
+    ended,
 };
 
 pub fn init() !void {
@@ -203,7 +211,11 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         profiler.state = .stopped;
 
         var sessions = profiler.sessions.iterator();
-        while (sessions.next()) |session| session.ended = true;
+        while (sessions.next()) |session| {
+            if (session.ended) continue;
+            session.ended = true;
+            session.publish();
+        }
     }
 
     if (profiler.state == .stopped and profiler.addr != null) {
@@ -281,8 +293,15 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     var msg: common.Initial = undefined;
     _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
 
-    const session = try profiler.pool.allocator().create(Session);
-    try session.init();
+    if (msg.name.len > common.session_name_max) return error.Malformed;
+
+    const pool = profiler.pool.allocator();
+
+    const session = try pool.create(Session);
+    errdefer pool.destroy(session);
+
+    try session.init(msg.name);
+    errdefer session.deinit();
 
     while (true) {
         global.io.random(&session.key);
@@ -394,6 +413,7 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
 
     if (header.end) {
         session.ended = true;
+        session.publish();
         log.debug("session end key={x}", .{&session.key});
     }
 }
@@ -406,6 +426,8 @@ fn attach(connection: *Connection, session: *Session) void {
 
     session.connection = connection;
     connection.session = session;
+
+    session.publish();
 }
 
 fn __cancel(_: *io.Completion, _: void) void {
@@ -555,7 +577,10 @@ const Connection = struct {
         if (connection.session) |session| {
             if (session.connection == connection) {
                 session.connection = null;
-                if (!session.ended) session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
+                if (!session.ended) {
+                    session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
+                    session.publish();
+                }
             }
         }
         connection.session = null;
@@ -579,16 +604,20 @@ const Session = struct {
     prev: ?*Session = null,
     arena: ArenaAllocator,
     key: common.SessionKey,
+    entity: Key,
+    name: []const u8,
     connection: ?*Connection,
     sources: HashTable(u64, SourceNode, SourceNode.Context),
     threads: HashTable(u64, ThreadNode, ThreadNode.Context),
     requests: DoublyLinkedList(RequestNode),
     ended: bool,
 
-    pub fn init(self: *Session) !void {
+    pub fn init(self: *Session, name: []const u8) !void {
         self.* = .{
             .arena = .init(global.gpa),
             .key = undefined,
+            .entity = undefined,
+            .name = undefined,
             .connection = null,
             .ended = false,
             .sources = undefined,
@@ -597,8 +626,20 @@ const Session = struct {
         };
         errdefer self.arena.deinit();
 
-        try self.sources.init(1024, .{}, self.arena.allocator());
-        try self.threads.init(64, .{}, self.arena.allocator());
+        const arena = self.arena.allocator();
+        self.name = try arena.dupe(u8, name);
+        try self.sources.init(1024, .{}, arena);
+        try self.threads.init(64, .{}, arena);
+
+        self.entity = try core.insert(core.control.root, .profiler_session);
+    }
+
+    fn publish(self: *const Session) void {
+        core.pushEvt(.{ .profiler_session = .{
+            .key = self.entity,
+            .name = self.name,
+            .status = if (self.ended) .ended else if (self.connection != null) .connected else .disconnected,
+        } });
     }
 
     pub fn disconnected(self: *Session) !void {
@@ -615,6 +656,7 @@ const Session = struct {
     }
 
     pub fn deinit(self: *Session) void {
+        if (core.control.entities.get(self.entity)) |entity| core.remove(entity);
         while (self.requests.popFirst()) |node| profiler.pool.allocator().destroy(node);
         self.arena.deinit();
     }

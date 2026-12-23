@@ -23,7 +23,7 @@ const event_queue_size = 32768;
 const cmd_queue_size = 1024;
 const backoff_min_ms = 200;
 const backoff_max_ms = 5000;
-const session_name_max = 256;
+const session_name_max = common.session_name_max;
 const thread_name_max = 64;
 
 const log = std.log.scoped(.profiler);
