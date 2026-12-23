@@ -531,17 +531,16 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
 
                 if (header.kind == .initial) {
                     profiler.send_size = 0;
-                    return wake();
-                }
+                } else {
+                    const sent = profiler.send_size - common.header_size;
+                    const events = profiler.send_buffer[common.header_size..];
+                    mem.copyForwards(u8, events[0 .. profiler.write - sent], events[sent..profiler.write]);
+                    profiler.write -= sent;
+                    profiler.send_size = 0;
 
-                const sent = profiler.send_size - common.header_size;
-                const events = profiler.send_buffer[common.header_size..];
-                mem.copyForwards(u8, events[0 .. profiler.write - sent], events[sent..profiler.write]);
-                profiler.write -= sent;
-                profiler.send_size = 0;
-
-                if (header.end) {
-                    disconnect(false);
+                    if (header.end) {
+                        disconnect(false);
+                    }
                 }
             }
         } else |err| {
