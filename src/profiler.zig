@@ -115,7 +115,7 @@ pub fn stop() void {
 
     var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
-        if (connection.state != .terminating) shutdown(connection);
+        if (connection.state != .terminating) connection.state = .shutdown;
     }
 
     wake();
@@ -128,8 +128,12 @@ fn wake() void {
 fn __wake(c: *io.Completion, res: anyerror!void) void {
     res catch return;
 
+    const pool = profiler.pool.allocator();
+
     var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
+        if (connection.state == .shutdown) connection.shutdown();
+
         if (connection.state == .terminating and
             connection.recv_c.state == .idle and
             connection.send_c.state == .idle and
@@ -148,23 +152,17 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
             if (connection.reply == null) {
                 if (connection.session) |session| {
                     while (session.requests.first) |node| {
-                        const answered = switch (node.request) {
-                            .source => false,
-                            .thread_name => |id| session.threads.get(id).?.name != null,
-                        };
+                        const size = serde.serializeBuffer(
+                            connection.send_buffer[common.header_size + connection.write ..],
+                            common.Request,
+                            node.request,
+                        ) catch break;
 
-                        if (!answered) {
-                            const size = serde.serializeBuffer(
-                                connection.send_buffer[common.header_size + connection.write ..],
-                                common.Request,
-                                node.request,
-                            ) catch break;
-
-                            connection.write += size;
-                        }
+                        connection.write += size;
 
                         session.requests.remove(node);
-                        profiler.pool.allocator().destroy(node);
+
+                        pool.destroy(node);
                     }
                 }
             }
@@ -237,28 +235,6 @@ fn listen() !void {
     profiler.state = .active;
 
     io.accept(&profiler.accept_c, __accept, profiler.fd);
-}
-
-fn shutdown(connection: *Connection) void {
-    assert(connection.state != .terminating);
-
-    if (connection.session) |session| {
-        if (session.connection == connection) {
-            session.connection = null;
-            if (!session.ended) session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
-        }
-    }
-    connection.session = null;
-
-    if (connection.deadline_c.state != .idle and connection.disarm_c.state == .idle) {
-        io.cancel(&connection.disarm_c, __cancel, &connection.deadline_c);
-    }
-
-    posix.shutdown(connection.fd, posix.SHUT.RDWR) catch |err| {
-        if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
-    };
-
-    connection.state = .terminating;
 }
 
 fn processPayload(connection: *Connection) !enum { more, end } {
@@ -368,9 +344,11 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
             node.* = .{ .key = msg.thread_id };
             session.threads.insert(msg.thread_id, node);
 
-            const request = try pool.create(RequestNode);
-            request.* = .{ .request = .{ .thread_name = msg.thread_id } };
-            session.requests.append(request);
+            if (msg.event != .thread_name) {
+                const request = try pool.create(RequestNode);
+                request.* = .{ .request = .{ .thread_name = msg.thread_id } };
+                session.requests.append(request);
+            }
 
             break :thread node;
         };
@@ -427,7 +405,10 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
 }
 
 fn attach(connection: *Connection, session: *Session) void {
-    if (session.connection) |previous| shutdown(previous);
+    if (session.connection) |previous| {
+        previous.detach();
+        previous.state = .shutdown;
+    }
 
     session.connection = connection;
     connection.session = session;
@@ -496,7 +477,7 @@ fn __deadline(c: *io.Completion, res: anyerror!void) void {
 
     if (connection.state == .open and connection.session == null) {
         log.warn("Handshake timed out", .{});
-        shutdown(connection);
+        connection.state = .shutdown;
     }
 }
 
@@ -528,14 +509,13 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
                     log.warn("Reject status={s}", .{@tagName(status)});
 
                     connection.reply = status;
-                    connection.state = .closing;
                     should_shutdown = false;
                 }
             }
         }
     }
 
-    if (should_shutdown) shutdown(connection);
+    if (should_shutdown) connection.state = .shutdown;
 
     wake();
 }
@@ -543,7 +523,7 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
 fn __send(c: *io.Completion, res: io.SendError!usize) void {
     const connection: *Connection = @fieldParentPtr("send_c", c);
 
-    if (connection.state != .terminating) {
+    if (connection.state == .open) {
         if (res) |n| {
             const rest = c.operation.send.buffer.slice[n..];
 
@@ -553,6 +533,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
                 const header = common.getHeader(&connection.send_buffer) catch unreachable;
 
                 if (header.kind == .reply) {
+                    if (connection.reply.? != .ok) connection.state = .shutdown;
                     connection.reply = null;
                 } else {
                     const sent = connection.send_size - common.header_size;
@@ -562,11 +543,10 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
                 }
 
                 connection.send_size = 0;
-                if (connection.state == .closing) shutdown(connection);
             }
         } else |err| {
             log.err("Send err={}", .{err});
-            shutdown(connection);
+            connection.state = .shutdown;
         }
     }
 
@@ -577,7 +557,7 @@ const Connection = struct {
     next: ?*Connection = null,
     prev: ?*Connection = null,
     fd: posix.fd_t,
-    state: enum { open, closing, terminating },
+    state: enum { open, shutdown, terminating },
     recv_c: io.Completion,
     send_c: io.Completion,
     deadline_c: io.Completion,
@@ -592,6 +572,32 @@ const Connection = struct {
 
     pub fn deinit(self: *Connection) void {
         posix.close(self.fd);
+    }
+
+    fn detach(connection: *Connection) void {
+        if (connection.session) |session| {
+            if (session.connection == connection) {
+                session.connection = null;
+                if (!session.ended) session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
+            }
+        }
+        connection.session = null;
+    }
+
+    fn shutdown(connection: *Connection) void {
+        assert(connection.state != .terminating);
+
+        connection.detach();
+
+        if (connection.deadline_c.state != .idle and connection.disarm_c.state == .idle) {
+            io.cancel(&connection.disarm_c, __cancel, &connection.deadline_c);
+        }
+
+        posix.shutdown(connection.fd, posix.SHUT.RDWR) catch |err| {
+            if (err != error.SocketUnconnected) log.err("Shutdown err={}", .{err});
+        };
+
+        connection.state = .terminating;
     }
 };
 
