@@ -39,7 +39,6 @@ const Scanner = struct {
 
     waker: io.Waker,
     waker_c: io.Completion,
-    cancel_c: io.Completion,
 
     last_update: atomic.Value(i64),
     stopped: atomic.Value(bool),
@@ -55,7 +54,6 @@ pub fn init() !void {
         .worktrees = undefined,
         .waker = undefined,
         .waker_c = .noop,
-        .cancel_c = .noop,
     };
     errdefer scanner.arena.deinit();
     errdefer scanner.chunks.deinit();
@@ -81,10 +79,8 @@ pub fn deinit() void {
 
 pub fn stop() void {
     scanner.stopped.store(true, .release);
-    io.cancel(&scanner.cancel_c, __cancel, &scanner.waker_c);
+    scanner.waker.wake() catch {};
 }
-
-fn __cancel(_: *io.Completion, _: void) void {}
 
 pub fn open(abs_path: []const u8) !void {
     var id: u64 = undefined;
@@ -227,7 +223,7 @@ fn __wakeup(c: *io.Completion, res: anyerror!void) void {
         } });
     }
 
-    io.submit(c);
+    if (!scanner.stopped.load(.acquire)) io.submit(c);
 }
 
 fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {

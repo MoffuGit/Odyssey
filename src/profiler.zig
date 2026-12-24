@@ -28,9 +28,9 @@ const Profiler = struct {
 
     addr: ?net.IpAddress,
 
-    fd: posix.fd_t,
+    fd: ?posix.fd_t,
     accept_c: io.Completion,
-    cancel_c: io.Completion,
+    accepting: bool,
     waker: io.Waker,
     wake_c: io.Completion,
 
@@ -50,9 +50,9 @@ pub fn init() !void {
         .pool = undefined,
         .addr = null,
         .state = .stopped,
-        .fd = undefined,
+        .fd = null,
         .accept_c = .noop,
-        .cancel_c = .noop,
+        .accepting = false,
         .waker = .noop,
         .wake_c = .noop,
         .connections = .empty,
@@ -77,7 +77,7 @@ pub fn deinit() void {
         while (iter.next()) |session| session.deinit();
     }
 
-    if (profiler.state != .stopped) posix.close(profiler.fd);
+    if (profiler.fd) |fd| posix.close(fd);
     profiler.waker.deinit();
     profiler.arena.deinit();
 
@@ -94,9 +94,11 @@ pub fn start(addr: net.IpAddress) void {
     if (io.await(&profiler.wake_c, __wake)) |waker| {
         profiler.waker = waker;
 
-        listen() catch {
-            io.cancel(&profiler.cancel_c, __cancel, &profiler.wake_c);
+        listen() catch |err| {
+            log.err("Listen err={}", .{err});
+            profiler.addr = null;
         };
+        wake();
     } else |err| {
         log.err("Waker err={}", .{err});
         profiler.addr = null;
@@ -109,7 +111,6 @@ pub fn stop() void {
     if (profiler.state != .active) return;
 
     profiler.state = .stopping;
-    io.cancel(&profiler.cancel_c, __cancel, &profiler.accept_c);
 
     var iter = profiler.connections.iterator();
     while (iter.next()) |connection| {
@@ -117,6 +118,10 @@ pub fn stop() void {
     }
 
     wake();
+}
+
+pub fn running() bool {
+    return profiler.state != .stopped;
 }
 
 fn wake() void {
@@ -193,12 +198,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
     }
 
-    if (profiler.state == .stopping and
-        profiler.accept_c.state == .idle and
-        profiler.cancel_c.state == .idle and
-        profiler.connections.is_empty())
-    {
-        posix.close(profiler.fd);
+    if (profiler.state == .stopping and profiler.connections.is_empty()) {
         profiler.state = .stopped;
 
         var sessions = profiler.sessions.iterator();
@@ -221,7 +221,15 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
     }
 
     if (profiler.state == .stopped and profiler.addr != null) {
-        listen() catch |err| log.err("Listen err={}", .{err});
+        listen() catch |err| {
+            log.err("Listen err={}", .{err});
+            profiler.addr = null;
+        };
+    }
+
+    if (profiler.state == .active and !profiler.accepting) {
+        profiler.accepting = true;
+        io.accept(&profiler.accept_c, __accept, profiler.fd.?);
     }
 
     if (profiler.state == .stopped) {
@@ -237,15 +245,16 @@ fn listen() !void {
 
     const addr = profiler.addr orelse unreachable;
 
-    const fd = try io.tcp(addr);
-    errdefer posix.close(fd);
+    if (profiler.fd == null) {
+        const fd = try io.tcp(addr);
+        errdefer posix.close(fd);
 
-    try io.listen(fd, addr);
+        try io.listen(fd, addr);
 
-    profiler.fd = fd;
+        profiler.fd = fd;
+    }
+
     profiler.state = .active;
-
-    io.accept(&profiler.accept_c, __accept, profiler.fd);
 }
 
 fn processPayload(connection: *Connection) !enum { more, end } {
@@ -429,11 +438,9 @@ fn attach(connection: *Connection, session: *Session) void {
     connection.session = session;
 }
 
-fn __cancel(_: *io.Completion, _: void) void {
-    wake();
-}
+fn __accept(_: *io.Completion, res: anyerror!posix.fd_t) void {
+    profiler.accepting = false;
 
-fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
     if (res) |fd| {
         if (accept(fd)) |connection| {
             io.recv(&connection.recv_c, __recv, connection.fd, &connection.recv_buffer);
@@ -442,8 +449,6 @@ fn __accept(c: *io.Completion, res: anyerror!posix.fd_t) void {
             posix.close(fd);
         }
     } else |err| log.err("Accept err={}", .{err});
-
-    if (profiler.state == .active) io.submit(c);
 
     wake();
 }

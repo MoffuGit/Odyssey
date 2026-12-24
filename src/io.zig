@@ -33,6 +33,10 @@ pub fn stop() void {
     local.stopped = true;
 }
 
+pub fn stopped() bool {
+    return local.stopped;
+}
+
 pub fn await(
     completion: *Completion,
     function: anytype,

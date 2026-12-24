@@ -32,7 +32,6 @@ const Control = struct {
     wakeup_c: io.Completion,
     stop: io.Waker,
     stop_c: io.Completion,
-    cancel_c: io.Completion,
     messages: queue.Spsc(u8),
     frame_arena: heap.ArenaAllocator,
     events: SinglyLinkedList(EventNode),
@@ -54,7 +53,6 @@ pub fn init() !void {
         .wakeup_c = .noop,
         .stop = .noop,
         .stop_c = .noop,
-        .cancel_c = .noop,
         .messages = undefined,
         .frame_arena = .init(global.gpa),
         .events = .empty,
@@ -156,9 +154,12 @@ fn run(
 
     started.set(global.io);
 
-    io.run(.until_done) catch |err| {
-        log.err("Loop err={}", .{err});
-    };
+    while (!io.stopped() or profiler.running()) {
+        io.run(.once) catch |err| {
+            log.err("Loop err={}", .{err});
+            break;
+        };
+    }
 }
 
 fn __stop(_: *io.Completion, res: anyerror!void) void {
@@ -166,11 +167,10 @@ fn __stop(_: *io.Completion, res: anyerror!void) void {
 
     scanner.stop();
     profiler.stop();
-    io.cancel(&control.cancel_c, __cancel, &control.wakeup_c);
+    io.stop();
     control.messages.close(global.io);
+    control.wakeup.wake() catch {};
 }
-
-fn __cancel(_: *io.Completion, _: void) void {}
 
 fn __wakeup(c: *io.Completion, res: anyerror!void) void {
     res catch return;
@@ -178,7 +178,7 @@ fn __wakeup(c: *io.Completion, res: anyerror!void) void {
     processMessages() catch |err| log.err("Err={}", .{err});
     processPending();
 
-    io.submit(c);
+    if (!io.stopped()) io.submit(c);
 }
 
 fn processPending() void {
