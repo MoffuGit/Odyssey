@@ -6,6 +6,7 @@ const assert = std.debug.assert;
 
 const shared = @import("prof").shared;
 const profiler_message_size_max = shared.message_size_max;
+pub const session_name_max = shared.session_name_max;
 
 const control = @import("core/control.zig");
 const datastruct = @import("datastruct.zig");

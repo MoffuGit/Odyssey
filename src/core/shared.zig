@@ -10,9 +10,7 @@ const net = @import("../io.zig").net;
 const profiler = @import("../profiler.zig");
 const scanner = @import("../scanner.zig");
 
-const prof = @import("prof").shared;
-
-pub const session_name_max = prof.session_name_max;
+pub const session_name_max = profiler.session_name_max;
 pub const SessionStatus = profiler.Status;
 pub const WorktreeStatus = scanner.Status;
 
