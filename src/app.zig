@@ -6,8 +6,8 @@ const assert = std.debug.assert;
 const testing = std.testing;
 
 const cfg = @import("config.zig");
-const core = @import("core.zig");
 const constants = @import("constants.zig");
+const core = @import("core.zig");
 const datastruct = @import("datastruct.zig");
 const SinglyLinkedList = datastruct.SinglyLinkedList;
 const DoublyLinkedList = datastruct.DoublyLinkedList;
@@ -24,7 +24,7 @@ const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
 
-const prof = @import("prof").scoped(.app);
+const prof = @import("profiler/client.zig").scoped(.app);
 const log = std.log.scoped(.app);
 
 var app: App = undefined;

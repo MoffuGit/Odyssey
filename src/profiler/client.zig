@@ -6,14 +6,13 @@ const mem = std.mem;
 const assert = std.debug.assert;
 const SourceLocation = std.lang.SourceLocation;
 
-pub const enabled: bool = @import("profiler_options").profile;
-const odyssey = @import("odyssey");
-const queue = odyssey.datastruct.queue;
-const io = odyssey.io;
+const enabled: bool = @import("profiler_options").profile;
+
+const queue = @import("../datastruct.zig").queue;
+const io = @import("../io.zig");
 const net = io.net;
 const posix = io.posix;
-const serde = odyssey.serde;
-
+const serde = @import("../serde.zig");
 pub const shared = @import("shared.zig");
 const profiler_message_size_max = shared.message_size_max;
 const session_name_max = shared.session_name_max;

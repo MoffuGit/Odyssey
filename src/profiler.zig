@@ -4,10 +4,6 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 
-const shared = @import("prof").shared;
-const profiler_message_size_max = shared.message_size_max;
-pub const session_name_max = shared.session_name_max;
-
 const control = @import("core/control.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
@@ -17,6 +13,9 @@ const io = @import("io.zig");
 const net = io.net;
 const posix = io.posix;
 const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
+const shared = @import("profiler/shared.zig");
+const profiler_message_size_max = shared.message_size_max;
+pub const session_name_max = shared.session_name_max;
 const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);

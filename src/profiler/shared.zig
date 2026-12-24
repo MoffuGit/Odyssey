@@ -2,9 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
-const odyssey = @import("odyssey");
-const posix = odyssey.io.posix;
-const serde = odyssey.serde;
+const posix = @import("../io.zig").posix;
+const serde = @import("../serde.zig");
 
 pub const message_size_max = 1 << 20;
 pub const tcp_keepidle_s = 5;
