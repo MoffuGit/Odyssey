@@ -9,7 +9,6 @@ const SourceLocation = std.lang.SourceLocation;
 pub const enabled: bool = @import("profiler_options").profile;
 const odyssey = @import("odyssey");
 const queue = odyssey.datastruct.queue;
-const global = odyssey.global;
 const io = odyssey.io;
 const net = io.net;
 const posix = io.posix;
@@ -35,6 +34,7 @@ var running: bool = false;
 var recording: atomic.Value(bool) = .init(false);
 
 const Profiler = struct {
+    std_io: Io,
     arena: heap.ArenaAllocator,
     future: Io.Future(void),
     waker: io.Waker,
@@ -86,11 +86,12 @@ const Cmd = union(enum) {
     quit,
 };
 
-pub fn init() !void {
+pub fn init(gpa: mem.Allocator, std_io: Io) !void {
     if (!enabled or running) return;
 
     profiler = .{
-        .arena = .init(global.gpa),
+        .std_io = std_io,
+        .arena = .init(gpa),
         .future = undefined,
         .waker = .noop,
         .wake_c = .noop,
@@ -127,11 +128,11 @@ pub fn init() !void {
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
 
-    var future = try global.io.concurrent(run, .{ &started, &result });
-    started.waitUncancelable(global.io);
+    var future = try profiler.std_io.concurrent(run, .{ &started, &result });
+    started.waitUncancelable(profiler.std_io);
 
     result catch |err| {
-        future.await(global.io);
+        future.await(profiler.std_io);
         return err;
     };
 
@@ -143,7 +144,7 @@ pub fn deinit() void {
     if (!enabled or !running) return;
 
     pushCmd(.quit);
-    profiler.future.await(global.io);
+    profiler.future.await(profiler.std_io);
     profiler.waker.deinit();
 
     profiler.arena.deinit();
@@ -170,14 +171,14 @@ fn pushCmd(cmd: Cmd) void {
     var buffer: [session_name_max + 64]u8 = undefined;
     const size = serde.serializeBuffer(&buffer, Cmd, cmd) catch unreachable;
 
-    profiler.commands.push(buffer[0..size], global.io) catch unreachable;
+    profiler.commands.push(buffer[0..size], profiler.std_io) catch unreachable;
     profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
 }
 
 fn run(started: *Io.Event, result: *anyerror!void) void {
     __run(started) catch |err| {
         result.* = err;
-        started.set(global.io);
+        started.set(profiler.std_io);
         return;
     };
 }
@@ -192,7 +193,7 @@ fn __run(started: *Io.Event) !void {
 
     profiler.waker = try io.await(&profiler.wake_c, __wake);
 
-    started.set(global.io);
+    started.set(profiler.std_io);
 
     io.run(.until_done) catch |err| {
         log.err("Loop err={}", .{err});
@@ -207,15 +208,16 @@ fn __run(started: *Io.Event) !void {
 }
 
 pub fn processCommands() !void {
-    const t_arena = global.tarena();
-    defer global.treset();
+    var buffer: [cmd_queue_size * 2]u8 = undefined;
+    var fixed: heap.FixedBufferAllocator = .init(&buffer);
+    const allocator = fixed.allocator();
 
-    const bytes = try profiler.commands.pop(t_arena, global.io);
+    const bytes = try profiler.commands.pop(allocator, profiler.std_io);
 
     var reader: Io.Reader = .fixed(bytes);
     while (reader.bufferedLen() > 0) {
         var cmd: Cmd = undefined;
-        serde.deserialize(&reader, Cmd, &cmd, t_arena) catch unreachable;
+        serde.deserialize(&reader, Cmd, &cmd, allocator) catch unreachable;
 
         switch (cmd) {
             .start => |session| {
@@ -576,7 +578,7 @@ fn drain() bool {
 
     var curr = first;
     while (true) {
-        _ = curr.queue.pop(allocator, global.io) catch |err| {
+        _ = curr.queue.pop(allocator, profiler.std_io) catch |err| {
             if (err == error.OutOfMemory) {
                 emptied = false;
                 break;
@@ -597,7 +599,7 @@ fn discard() void {
     var free: heap.FixedBufferAllocator = .init(profiler.send_buffer[shared.header_size..]);
     var it = profiler.threads.load(.acquire);
     while (it) |t| : (it = t.next) {
-        _ = t.queue.pop(free.allocator(), global.io) catch {};
+        _ = t.queue.pop(free.allocator(), profiler.std_io) catch {};
     }
     profiler.write = 0;
 }
@@ -663,15 +665,11 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
                 .column = source.column,
             };
 
-            const t_arena = global.tarena();
-            defer global.treset();
-
-            const required = std.fmt.count(format, args);
-            const buffer = t_arena.alloc(u8, required) catch return;
-            const str = mem.print(buffer, format, args) catch unreachable;
+            var buffer: [1024]u8 = undefined;
+            const str = mem.print(&buffer, format, args) catch buffer[0..];
 
             pushMsg(.{ .enter_zone = .{
-                .timestamp = .now(global.io, .awake),
+                .timestamp = .now(profiler.std_io, .awake),
                 .source = @intCast(@intFromPtr(&location)),
                 .buffer = str,
             } });
@@ -684,11 +682,15 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
         }
 
         pub fn leave() void {
-            pushMsg(.{ .leave_zone = .now(global.io, .awake) });
+            if (!recording.load(.monotonic)) return;
+
+            pushMsg(.{ .leave_zone = .now(profiler.std_io, .awake) });
         }
 
         pub fn markFrame() void {
-            pushMsg(.{ .mark_frame = .now(global.io, .awake) });
+            if (!recording.load(.monotonic)) return;
+
+            pushMsg(.{ .mark_frame = .now(profiler.std_io, .awake) });
         }
 
         pub fn setThreadName(comptime format: []const u8, args: anytype) void {

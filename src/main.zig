@@ -28,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
     try global.init(init.gpa, init.io);
     defer global.deinit();
 
-    try prof.init();
+    try prof.init(init.gpa, init.io);
     defer prof.deinit();
 
     prof.startSession("Odyssey", constants.profiler_addr);
