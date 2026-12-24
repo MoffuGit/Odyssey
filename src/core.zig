@@ -11,7 +11,6 @@ const control = @import("core/control.zig");
 const shared = @import("core/shared.zig");
 const Entity = shared.Entity;
 const Event = shared.Event;
-const null_id = shared.null_id;
 const Context = shared.Context;
 const datastruct = @import("datastruct.zig");
 const queue = datastruct.queue;
@@ -42,8 +41,8 @@ pub const Core = struct {
     root: *Entity,
     frame: u64,
 
-    worktree_cache: HashTable(shared.WorktreeKey, Worktree, Context),
-    session_cache: HashTable(shared.SessionKey, ProfilerSession, Context),
+    worktree_cache: HashTable(u64, Worktree, Context),
+    session_cache: HashTable(u64, ProfilerSession, Context),
 };
 
 pub fn init() !void {
@@ -74,7 +73,7 @@ pub fn init() !void {
     errdefer control.deinit();
 
     const root = control.rootKey();
-    _ = core.entities.put(root, .{ .key = root, .kind = .root, .id = null_id });
+    _ = core.entities.put(root, .{ .key = root, .kind = .root, .id = null });
     core.root = core.entities.getMut(root) orelse unreachable;
 }
 
@@ -109,12 +108,12 @@ pub fn processEvents() !void {
 
         switch (evt) {
             .echo => |id| log.debug("echo: {}", .{id}),
-            .session_added => |data| if (data.key.generation != .invalid) put(core.root, data.key, .profiler_session, data.id),
+            .session_added => |data| if (data.key) |key| put(core.root, key, .profiler_session, data.id),
             .session_removed => |id| {
                 if (core.session_cache.remove(id)) |cached| pool.destroy(cached);
                 remove(core.root.childFromId(.profiler_session, id) orelse continue);
             },
-            .worktree_added => |data| if (data.key.generation != .invalid) put(core.root, data.key, .worktree, data.id),
+            .worktree_added => |data| if (data.key) |key| put(core.root, key, .worktree, data.id),
             .worktree_removed => |id| {
                 if (core.worktree_cache.remove(id)) |cached| pool.destroy(cached);
                 remove(core.root.childFromId(.worktree, id) orelse continue);
@@ -170,7 +169,7 @@ pub fn processEvents() !void {
     try control.wake();
 }
 
-fn put(parent: *Entity, key: slotmap.Key, kind: shared.EntityKind, id: shared.Id) void {
+fn put(parent: *Entity, key: slotmap.Key, kind: shared.EntityKind, id: u64) void {
     _ = core.entities.put(key, .{ .key = key, .kind = kind, .id = id });
     parent.link(core.entities.getMut(key) orelse unreachable);
 }
@@ -182,11 +181,11 @@ fn remove(entity: *Entity) void {
     _ = core.entities.remove(entity.key);
 }
 
-pub fn worktree(id: shared.WorktreeKey) ?*const Worktree {
+pub fn worktree(id: u64) ?*const Worktree {
     return core.worktree_cache.get(id);
 }
 
-pub fn profilerSession(id: shared.SessionKey) ?*const ProfilerSession {
+pub fn profilerSession(id: u64) ?*const ProfilerSession {
     return core.session_cache.get(id);
 }
 
@@ -205,7 +204,7 @@ pub fn pushCmd(params: Params) !void {
 
 pub const Params = union(enum) {
     open_worktree: []const u8,
-    close_worktree: shared.WorktreeKey,
+    close_worktree: u64,
     start_profiler: net.IpAddress,
     stop_profiler,
 };
@@ -219,7 +218,7 @@ pub const Worktree = struct {
     next: ?*Worktree = null,
     prev: ?*Worktree = null,
 
-    id: shared.WorktreeKey,
+    id: u64,
 
     generation: u64,
     status: shared.WorktreeStatus,
@@ -229,7 +228,7 @@ pub const ProfilerSession = struct {
     next: ?*ProfilerSession = null,
     prev: ?*ProfilerSession = null,
 
-    id: shared.SessionKey,
+    id: u64,
 
     name_buffer: [shared.session_name_max]u8,
     name_len: u16,

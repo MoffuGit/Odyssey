@@ -48,7 +48,7 @@ const Profiler = struct {
 
     state: State,
     ending: bool,
-    session: ?shared.SessionKey,
+    session: ?u64,
     addr: net.IpAddress,
     fd: posix.fd_t,
     backoff_ms: u64,
@@ -58,6 +58,7 @@ const Profiler = struct {
     recv_size: usize,
 
     send_buffer: []u8,
+    send_start: usize,
     send_size: usize,
     write: usize,
 
@@ -110,6 +111,7 @@ pub fn init() !void {
         .recv_size = 0,
         .send_buffer = undefined,
         .write = 0,
+        .send_start = 0,
         .send_size = 0,
         .threads = .init(null),
         .drain_next = null,
@@ -265,7 +267,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 if (socket()) |fd| {
                     if (profiler.session) |session| {
                         if (profiler.send_size == 0) {
-                            shared.putHeader(profiler.send_buffer, .{
+                            profiler.send_start = shared.putHeader(profiler.send_buffer, .{
                                 .kind = .events,
                                 .session = session,
                                 .payload_size = profiler.write,
@@ -281,9 +283,9 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                             },
                         ) catch unreachable;
 
-                        shared.putHeader(profiler.send_buffer, .{
+                        profiler.send_start = shared.putHeader(profiler.send_buffer, .{
                             .kind = .initial,
-                            .session = shared.null_session,
+                            .session = null,
                             .payload_size = size,
                         });
 
@@ -309,7 +311,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
     if (connected() and profiler.send_c.state == .idle) {
         if (profiler.send_size == 0 and (profiler.write > 0 or should_end)) {
-            shared.putHeader(profiler.send_buffer, .{
+            profiler.send_start = shared.putHeader(profiler.send_buffer, .{
                 .kind = .events,
                 .end = should_end,
                 .session = profiler.session.?,
@@ -324,7 +326,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 &profiler.send_c,
                 __send,
                 profiler.fd,
-                profiler.send_buffer[0..profiler.send_size],
+                profiler.send_buffer[profiler.send_start..profiler.send_size],
             );
         }
     }
@@ -399,16 +401,15 @@ fn processPayload() !void {
 
     while (profiler.state != .disconnecting) {
         const buffer = profiler.recv_buffer[offset..profiler.recv_size];
-        if (buffer.len < shared.header_size) break;
+        const parsed = try shared.getHeader(buffer) orelse break;
+        const header = parsed.header;
 
-        const header = try shared.getHeader(buffer);
-
-        const packet_size = shared.header_size + header.payload_size;
+        const packet_size = parsed.size + header.payload_size;
         if (buffer.len < packet_size) break;
 
         switch (header.kind) {
-            .reply => try processReply(header, buffer[shared.header_size..packet_size]),
-            .request => try processRequest(buffer[shared.header_size..packet_size]),
+            .reply => try processReply(header, buffer[parsed.size..packet_size]),
+            .request => try processRequest(buffer[parsed.size..packet_size]),
             else => unreachable,
         }
 
@@ -475,7 +476,7 @@ fn processReply(header: shared.Header, payload: []u8) !void {
             if (profiler.state != .starting) return error.UnexpectedReply;
 
             profiler.backoff_ms = backoff_min_ms;
-            profiler.session = header.session;
+            profiler.session = header.session orelse return error.UnexpectedReply;
             discard();
 
             profiler.state = .recording;
@@ -527,7 +528,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const header = shared.getHeader(profiler.send_buffer) catch unreachable;
+                const header = ((shared.getHeader(profiler.send_buffer[profiler.send_start..]) catch unreachable) orelse unreachable).header;
 
                 if (header.kind == .initial) {
                     profiler.send_size = 0;

@@ -21,10 +21,8 @@ pub fn setSocketOptions(fd: posix.fd_t) !void {
 }
 
 pub const magic = "ODYP".*;
-pub const version: u16 = 1;
+pub const version: u16 = 3;
 
-pub const SessionKey = [16]u8;
-pub const null_session: SessionKey = @splat(0);
 pub const reply_size = serde.encodedSize(Reply);
 pub const header_size = serde.encodedSize(Header);
 pub const initial_size_max = 512;
@@ -35,7 +33,7 @@ pub const Header = struct {
     version: u16,
     kind: Kind,
     end: bool,
-    session: SessionKey,
+    session: ?u64,
     payload_size: u32,
 };
 
@@ -70,12 +68,13 @@ pub const Reply = struct {
 const Options = struct {
     kind: Kind,
     end: bool = false,
-    session: SessionKey,
+    session: ?u64,
     payload_size: usize,
 };
 
-pub fn putHeader(buffer: []u8, opts: Options) void {
-    _ = serde.serializeBuffer(buffer, Header, .{
+pub fn putHeader(buffer: []u8, opts: Options) usize {
+    var header: [header_size]u8 = undefined;
+    const size = serde.serializeBuffer(&header, Header, .{
         .magic = magic,
         .version = version,
         .kind = opts.kind,
@@ -83,13 +82,26 @@ pub fn putHeader(buffer: []u8, opts: Options) void {
         .session = opts.session,
         .payload_size = @intCast(opts.payload_size),
     }) catch unreachable;
+
+    const start = header_size - size;
+    @memcpy(buffer[start..header_size], header[0..size]);
+
+    return start;
 }
 
-pub fn getHeader(buffer: []u8) !Header {
-    std.debug.assert(buffer.len >= header_size);
+pub const Parsed = struct {
+    header: Header,
+    size: usize,
+};
+
+pub fn getHeader(buffer: []u8) !?Parsed {
+    var reader: std.Io.Reader = .fixed(buffer);
 
     var header: Header = undefined;
-    _ = try serde.deserializeBuffer(buffer[0..header_size], Header, &header, .failing);
+    serde.deserialize(&reader, Header, &header, .failing) catch |err| switch (err) {
+        error.EndOfStream => return null,
+        else => return err,
+    };
 
     if (!std.mem.eql(u8, &header.magic, &magic)) return error.BadMagic;
     if (header.version != version) return error.VersionMismatch;
@@ -97,7 +109,7 @@ pub fn getHeader(buffer: []u8) !Header {
         return error.PayloadTooLarge;
     }
 
-    return header;
+    return .{ .header = header, .size = reader.seek };
 }
 
 pub const Message = struct {

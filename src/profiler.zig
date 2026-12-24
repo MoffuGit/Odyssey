@@ -41,7 +41,7 @@ const Profiler = struct {
     },
     connections: DoublyLinkedList(Connection),
 
-    sessions: HashTable(shared.SessionKey, Session, Session.Context),
+    sessions: HashTable(u64, Session, Session.Context),
 };
 
 pub fn init() !void {
@@ -143,7 +143,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
 
         if (connection.state != .terminating and connection.send_c.state == .idle) {
-            const key = if (connection.session) |session| session.key else shared.null_session;
+            const key: ?u64 = if (connection.session) |session| session.key else null;
 
             if (connection.reply == null) {
                 if (connection.session) |session| {
@@ -171,7 +171,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                         .{ .status = status },
                     ) catch unreachable;
 
-                    shared.putHeader(&connection.send_buffer, .{
+                    connection.send_start = shared.putHeader(&connection.send_buffer, .{
                         .kind = .reply,
                         .session = key,
                         .payload_size = size,
@@ -179,7 +179,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
                     connection.send_size = shared.header_size + size;
                 } else if (connection.write > 0) {
-                    shared.putHeader(&connection.send_buffer, .{
+                    connection.send_start = shared.putHeader(&connection.send_buffer, .{
                         .kind = .request,
                         .session = key,
                         .payload_size = connection.write,
@@ -189,7 +189,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 }
             }
 
-            if (connection.send_size > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[0..connection.send_size]);
+            if (connection.send_size > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[connection.send_start..connection.send_size]);
         }
     }
 
@@ -253,14 +253,13 @@ fn processPayload(connection: *Connection) !enum { more, end } {
 
     while (true) {
         const buffer = connection.recv_buffer[offset..connection.recv_size];
-        if (buffer.len < shared.header_size) break;
+        const parsed = try shared.getHeader(buffer) orelse break;
+        const header = parsed.header;
 
-        const header = try shared.getHeader(buffer);
-
-        const packet_size = shared.header_size + header.payload_size;
+        const packet_size = parsed.size + header.payload_size;
         if (buffer.len < packet_size) break;
 
-        const payload = buffer[shared.header_size..packet_size];
+        const payload = buffer[parsed.size..packet_size];
 
         switch (header.kind) {
             .reply, .request => unreachable,
@@ -306,13 +305,12 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     errdefer session.deinit();
 
     while (true) {
-        global.io.random(&session.key);
-        if (!mem.eql(u8, &session.key, &shared.null_session) and
-            profiler.sessions.get(session.key) == null) break;
+        global.io.random(mem.asBytes(&session.key));
+        if (profiler.sessions.get(session.key) == null) break;
     }
     profiler.sessions.insert(session.key, session);
 
-    log.debug("session start key={x} name={s}", .{ &session.key, msg.name });
+    log.debug("session start key={x} name={s}", .{ session.key, msg.name });
 
     attach(connection, session);
 
@@ -320,14 +318,16 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 }
 
 pub fn processData(connection: *Connection, header: shared.Header, payload: []u8) !void {
+    const key = header.session orelse return error.UnknownSession;
+
     const session = connection.session orelse attach: {
-        const session = profiler.sessions.get(header.session) orelse return error.UnknownSession;
+        const session = profiler.sessions.get(key) orelse return error.UnknownSession;
         if (session.ended) return error.SessionFinished;
         attach(connection, session);
         break :attach session;
     };
 
-    if (!mem.eql(u8, &header.session, &session.key)) return error.SessionMismatch;
+    if (key != session.key) return error.SessionMismatch;
 
     var reader: Io.Reader = .fixed(payload);
     while (reader.bufferedLen() > 0) {
@@ -415,7 +415,7 @@ pub fn processData(connection: *Connection, header: shared.Header, payload: []u8
 
     if (header.end) {
         session.ended = true;
-        log.debug("session end key={x}", .{&session.key});
+        log.debug("session end key={x}", .{session.key});
     }
 }
 
@@ -514,7 +514,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, connection.fd, rest);
             } else {
-                const header = shared.getHeader(&connection.send_buffer) catch unreachable;
+                const header = ((shared.getHeader(connection.send_buffer[connection.send_start..]) catch unreachable) orelse unreachable).header;
 
                 if (header.kind == .reply) {
                     if (connection.reply.? != .ok) connection.state = .shutdown;
@@ -547,6 +547,7 @@ const Connection = struct {
     recv_buffer: [profiler_message_size_max]u8,
     recv_size: usize,
     send_buffer: [profiler_message_size_max]u8,
+    send_start: usize,
     send_size: usize,
     write: usize,
     reply: ?shared.Reply.Status,
@@ -561,6 +562,7 @@ const Connection = struct {
             .recv_buffer = undefined,
             .recv_size = 0,
             .send_buffer = undefined,
+            .send_start = 0,
             .send_size = 0,
             .write = 0,
             .reply = null,
@@ -605,7 +607,7 @@ const Session = struct {
     next: ?*Session = null,
     prev: ?*Session = null,
     arena: ArenaAllocator,
-    key: shared.SessionKey,
+    key: u64,
     name: []const u8,
     connection: ?*Connection,
     sources: HashTable(u64, SourceNode, SourceNode.Context),
@@ -657,12 +659,12 @@ const Session = struct {
     }
 
     const Context = struct {
-        pub fn hash(_: Context, key: shared.SessionKey) u64 {
-            return mem.readInt(u64, key[0..8], .little);
+        pub fn hash(_: Context, key: u64) u64 {
+            return key;
         }
 
-        pub fn eql(_: Context, key: shared.SessionKey, session: *const Session) bool {
-            return mem.eql(u8, &key, &session.key);
+        pub fn eql(_: Context, key: u64, session: *const Session) bool {
+            return key == session.key;
         }
     };
 };

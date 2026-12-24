@@ -5,10 +5,6 @@ const Io = std.Io;
 const constants = @import("../constants.zig");
 const entities_capacity = constants.entities_capacity;
 const core = @import("../core.zig");
-const shared = @import("shared.zig");
-const Entity = shared.Entity;
-const Event = shared.Event;
-const Message = shared.Message;
 const datastruct = @import("../datastruct.zig");
 const queue = datastruct.queue;
 const Slotmap = datastruct.slotmap.SlotMap;
@@ -19,6 +15,10 @@ const io = @import("../io.zig");
 const profiler = @import("../profiler.zig");
 const scanner = @import("../scanner.zig");
 const serde = @import("../serde.zig");
+const shared = @import("shared.zig");
+const Entity = shared.Entity;
+const Event = shared.Event;
+const Message = shared.Message;
 
 const log = std.log.scoped(.control);
 
@@ -70,7 +70,7 @@ pub fn init() !void {
     control.entities = try .init(arena, entities_capacity);
 
     const root = try control.entities.reserve();
-    control.entities.insert(root, .{ .key = root, .kind = .root, .id = shared.null_id });
+    control.entities.insert(root, .{ .key = root, .kind = .root, .id = null });
     control.root = control.entities.get(root) orelse unreachable;
 
     var started: Io.Event = .unset;
@@ -188,11 +188,11 @@ fn processPending() void {
         switch (node.event) {
             .session_added => |*data| data.key = insert(control.root, .profiler_session, data.id) catch |err| key: {
                 log.err("Insert session entity err={}", .{err});
-                break :key .none;
+                break :key null;
             },
             .worktree_added => |*data| data.key = insert(control.root, .worktree, data.id) catch |err| key: {
                 log.err("Insert worktree entity err={}", .{err});
-                break :key .none;
+                break :key null;
             },
             .session_removed => |id| if (control.root.childFromId(.profiler_session, id)) |entity| remove(entity),
             .worktree_removed => |id| if (control.root.childFromId(.worktree, id)) |entity| remove(entity),
@@ -216,17 +216,8 @@ fn processMessages() !void {
 
         switch (msg) {
             .echo => |id| pushEvt(.{ .echo = id }),
-            .open_worktree => |path| {
-                var id: shared.WorktreeKey = undefined;
-                while (true) {
-                    global.io.random(&id);
-                    if (!std.mem.eql(u8, &id, &shared.null_id) and
-                        control.root.childFromId(.worktree, id) == null) break;
-                }
-
-                scanner.open(id, path) catch |err| {
-                    log.err("Open worktree path=\"{s}\" err={}", .{ path, err });
-                };
+            .open_worktree => |path| scanner.open(path) catch |err| {
+                log.err("Open worktree path=\"{s}\" err={}", .{ path, err });
             },
             .close_worktree => |id| scanner.close(id),
             .start_profiler => |addr| profiler.start(addr),
@@ -235,7 +226,7 @@ fn processMessages() !void {
     }
 }
 
-fn insert(parent: *Entity, kind: shared.EntityKind, id: shared.Id) !Key {
+fn insert(parent: *Entity, kind: shared.EntityKind, id: u64) !Key {
     if (parent.childFromId(kind, id)) |child| return child.key;
 
     const key = try control.entities.reserve();

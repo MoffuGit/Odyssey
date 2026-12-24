@@ -12,16 +12,14 @@ const scanner = @import("../scanner.zig");
 
 const prof = @import("prof").shared;
 
-pub const SessionKey = prof.SessionKey;
 pub const session_name_max = prof.session_name_max;
 pub const SessionStatus = profiler.Status;
-pub const WorktreeKey = scanner.WorktreeKey;
 pub const WorktreeStatus = scanner.Status;
 
 pub const Message = union(enum) {
     echo: u64,
     open_worktree: []const u8,
-    close_worktree: WorktreeKey,
+    close_worktree: u64,
     start_profiler: net.IpAddress,
     stop_profiler,
 };
@@ -35,22 +33,22 @@ pub const Event = union(enum) {
     echo: u64,
     session_added: Added,
     session_updated: struct {
-        session: SessionKey,
+        session: u64,
         name: []const u8,
         status: SessionStatus,
     },
-    session_removed: SessionKey,
+    session_removed: u64,
     worktree_added: Added,
     worktree_updated: struct {
-        id: WorktreeKey,
+        id: u64,
         generation: u64,
         status: WorktreeStatus,
     },
-    worktree_removed: WorktreeKey,
+    worktree_removed: u64,
 
     pub const Added = struct {
-        id: Id,
-        key: Key = .none,
+        id: u64,
+        key: ?Key = null,
     };
 };
 
@@ -60,32 +58,30 @@ pub const EntityKind = enum {
     profiler_session,
 };
 
-pub const Id = [16]u8;
-pub const null_id: Id = @splat(0);
-
 pub const Entity = struct {
     key: Key,
     kind: EntityKind,
-    id: Id,
+    id: ?u64,
     next: ?*Entity = null,
     prev: ?*Entity = null,
     parent: ?*Entity = null,
     childrens: DoublyLinkedList(Entity) = .empty,
 
-    pub fn session(self: *const Entity) SessionKey {
+    pub fn session(self: *const Entity) u64 {
         assert(self.kind == .profiler_session);
-        return self.id;
+        return self.id.?;
     }
 
-    pub fn worktree(self: *const Entity) WorktreeKey {
+    pub fn worktree(self: *const Entity) u64 {
         assert(self.kind == .worktree);
-        return self.id;
+        return self.id.?;
     }
 
-    pub fn childFromId(self: *Entity, kind: EntityKind, id: Id) ?*Entity {
+    pub fn childFromId(self: *Entity, kind: EntityKind, id: u64) ?*Entity {
         var iter = self.childrens.iterator();
         while (iter.next()) |child| {
-            if (child.kind == kind and std.mem.eql(u8, &child.id, &id)) return child;
+            if (child.kind != kind) continue;
+            if (child.id == id) return child;
         }
 
         return null;
@@ -127,11 +123,11 @@ pub const Entity = struct {
 };
 
 pub const Context = struct {
-    pub fn hash(_: Context, id: Id) u64 {
-        return std.mem.readInt(u64, id[0..8], .little);
+    pub fn hash(_: Context, id: u64) u64 {
+        return id;
     }
 
-    pub fn eql(_: Context, id: Id, value: anytype) bool {
-        return std.mem.eql(u8, &id, &value.id);
+    pub fn eql(_: Context, id: u64, value: anytype) bool {
+        return id == value.id;
     }
 };

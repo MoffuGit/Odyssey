@@ -25,6 +25,7 @@ pub fn encodedSize(comptime T: type) usize {
             break :size size;
         },
         .@"enum" => |@"enum"| encodedSize(if (@"enum".tag_type == usize) u64 else @"enum".tag_type),
+        .optional => |optional| 1 + encodedSize(optional.child),
         else => @compileError(@typeName(T) ++ " has no fixed encoded size"),
     };
 }
@@ -94,6 +95,14 @@ pub fn serialize(writer: *Io.Writer, comptime T: type, value: T) SerializeError!
         .@"enum" => |@"enum"| {
             const Tag = if (@"enum".tag_type == usize) u64 else @"enum".tag_type;
             try writer.writeInt(math.ByteAlignedInt(Tag), @backingInt(value), .little);
+        },
+        .optional => |optional| {
+            if (value) |v| {
+                try writer.writeByte(1);
+                try serialize(writer, optional.child, v);
+            } else {
+                try writer.writeByte(0);
+            }
         },
         .@"union" => |@"union"| {
             const Tag = @"union".tag_type orelse unreachable;
@@ -192,6 +201,15 @@ pub fn deserialize(reader: *Io.Reader, comptime T: type, target: *T, allocator: 
                 .exhaustive => std.enums.fromInt(T, tag_value) orelse return error.UnexpectedData,
                 .nonexhaustive => @fromBackingInt(tag_value),
             };
+        },
+        .optional => |optional| switch (try reader.takeByte()) {
+            0 => target.* = null,
+            1 => {
+                var v: optional.child = undefined;
+                try deserialize(reader, optional.child, &v, allocator);
+                target.* = v;
+            },
+            else => return error.UnexpectedData,
         },
         .@"union" => |@"union"| {
             const Tag = @"union".tag_type orelse @compileError("Untagged unions are not supported");

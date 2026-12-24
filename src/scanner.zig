@@ -35,7 +35,7 @@ const Scanner = struct {
     chunks: ChunkAllocator,
 
     mutex: Io.Mutex,
-    worktrees: HashTable(WorktreeKey, Worktree, shared.Context),
+    worktrees: HashTable(u64, Worktree, shared.Context),
 
     waker: io.Waker,
     waker_c: io.Completion,
@@ -86,7 +86,18 @@ pub fn stop() void {
 
 fn __cancel(_: *io.Completion, _: void) void {}
 
-pub fn open(id: WorktreeKey, abs_path: []const u8) !void {
+pub fn open(abs_path: []const u8) !void {
+    var id: u64 = undefined;
+    {
+        scanner.mutex.lockUncancelable(global.io);
+        defer scanner.mutex.unlock(global.io);
+
+        while (true) {
+            global.io.random(std.mem.asBytes(&id));
+            if (scanner.worktrees.get(id) == null) break;
+        }
+    }
+
     const chunks = scanner.chunks.threadSafeAllocator();
 
     const worktree = try chunks.create(Worktree);
@@ -126,7 +137,7 @@ pub fn open(id: WorktreeKey, abs_path: []const u8) !void {
     scanner.waker.wake() catch {};
 }
 
-pub fn close(id: WorktreeKey) void {
+pub fn close(id: u64) void {
     scanner.mutex.lockUncancelable(global.io);
     defer scanner.mutex.unlock(global.io);
 
@@ -323,8 +334,6 @@ fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {
     }
 }
 
-pub const WorktreeKey = [16]u8;
-
 pub const Status = enum {
     scanning,
     idle,
@@ -376,7 +385,7 @@ pub const Worktree = struct {
     next: ?*Worktree = null,
     prev: ?*Worktree = null,
 
-    id: WorktreeKey,
+    id: u64,
 
     chunks: ChunkAllocator,
     entries: Entries,
@@ -390,7 +399,7 @@ pub const Worktree = struct {
     task_count: atomic.Value(u64),
     stopped: atomic.Value(bool),
 
-    fn init(self: *Worktree, id: WorktreeKey, abs_path: []const u8) !void {
+    fn init(self: *Worktree, id: u64, abs_path: []const u8) !void {
         self.* = .{
             .id = id,
             .chunks = .init(global.gpa),
