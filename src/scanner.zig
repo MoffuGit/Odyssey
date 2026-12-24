@@ -13,12 +13,12 @@ const constants = @import("constants.zig");
 const max_path_len = constants.max_path_len;
 const simd_chunk_bytes = constants.simd_chunk_bytes;
 const scanner_update_interval = constants.scanner_update_interval;
-const core = @import("core.zig");
+const control = @import("core/control.zig");
+const shared = @import("core/shared.zig");
 const datastruct = @import("datastruct.zig");
 const HashTable = datastruct.HashTable;
 const btree = datastruct.btree;
 const SinglyLinkedList = datastruct.SinglyLinkedList;
-const Key = datastruct.slotmap.Key;
 const global = @import("global.zig");
 const io = @import("io.zig");
 const Walker = @import("scanner/darwin.zig");
@@ -35,7 +35,7 @@ const Scanner = struct {
     chunks: ChunkAllocator,
 
     mutex: Io.Mutex,
-    worktrees: HashTable(Key, Worktree, Key.Context),
+    worktrees: HashTable(WorktreeKey, Worktree, shared.Context),
 
     waker: io.Waker,
     waker_c: io.Completion,
@@ -86,13 +86,13 @@ pub fn stop() void {
 
 fn __cancel(_: *io.Completion, _: void) void {}
 
-pub fn open(key: Key, abs_path: []const u8) !void {
+pub fn open(id: WorktreeKey, abs_path: []const u8) !void {
     const chunks = scanner.chunks.threadSafeAllocator();
 
     const worktree = try chunks.create(Worktree);
     errdefer chunks.destroy(worktree);
 
-    try worktree.init(key, abs_path);
+    try worktree.init(id, abs_path);
     errdefer worktree.deinit();
 
     const stat = try Io.Dir.statFile(
@@ -118,7 +118,7 @@ pub fn open(key: Key, abs_path: []const u8) !void {
         scanner.mutex.lockUncancelable(global.io);
         defer scanner.mutex.unlock(global.io);
 
-        scanner.worktrees.insert(key, worktree);
+        scanner.worktrees.insert(id, worktree);
     }
 
     if (task) |t| pushTask(t);
@@ -126,11 +126,11 @@ pub fn open(key: Key, abs_path: []const u8) !void {
     scanner.waker.wake() catch {};
 }
 
-pub fn close(key: Key) void {
+pub fn close(id: WorktreeKey) void {
     scanner.mutex.lockUncancelable(global.io);
     defer scanner.mutex.unlock(global.io);
 
-    const worktree = scanner.worktrees.get(key) orelse return;
+    const worktree = scanner.worktrees.get(id) orelse return;
     worktree.stopped.store(true, .monotonic);
 
     scanner.waker.wake() catch {};
@@ -193,6 +193,7 @@ fn __wakeup(c: *io.Completion, res: anyerror!void) void {
 
         if (worktree.stopped.load(.monotonic)) {
             if (idle) {
+                if (worktree.last_status != null) control.pushEvt(.{ .worktree_removed = worktree.id });
                 iter.remove();
                 worktree.deinit();
                 chunks.destroy(worktree);
@@ -200,14 +201,16 @@ fn __wakeup(c: *io.Completion, res: anyerror!void) void {
             continue;
         }
 
+        if (worktree.last_status == null) control.pushEvt(.{ .worktree_added = .{ .id = worktree.id } });
+
         const status: Status = if (idle) .idle else .scanning;
         if (worktree.generation == worktree.last_generation and status == worktree.last_status) continue;
 
         worktree.last_generation = worktree.generation;
         worktree.last_status = status;
 
-        core.pushEvt(.{ .worktree = .{
-            .key = worktree.key,
+        control.pushEvt(.{ .worktree_updated = .{
+            .id = worktree.id,
             .generation = worktree.generation,
             .status = status,
         } });
@@ -320,6 +323,8 @@ fn scanDir(worktree: *Worktree, scan: *const ScanDir) !void {
     }
 }
 
+pub const WorktreeKey = [16]u8;
+
 pub const Status = enum {
     scanning,
     idle,
@@ -371,7 +376,7 @@ pub const Worktree = struct {
     next: ?*Worktree = null,
     prev: ?*Worktree = null,
 
-    key: Key,
+    id: WorktreeKey,
 
     chunks: ChunkAllocator,
     entries: Entries,
@@ -385,9 +390,9 @@ pub const Worktree = struct {
     task_count: atomic.Value(u64),
     stopped: atomic.Value(bool),
 
-    fn init(self: *Worktree, key: Key, abs_path: []const u8) !void {
+    fn init(self: *Worktree, id: WorktreeKey, abs_path: []const u8) !void {
         self.* = .{
-            .key = key,
+            .id = id,
             .chunks = .init(global.gpa),
             .entries = undefined,
             .abs_root = undefined,

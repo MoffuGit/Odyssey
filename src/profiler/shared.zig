@@ -24,7 +24,7 @@ pub const magic = "ODYP".*;
 pub const version: u16 = 1;
 
 pub const SessionKey = [16]u8;
-pub const no_session: SessionKey = @splat(0);
+pub const null_session: SessionKey = @splat(0);
 pub const reply_size = serde.encodedSize(Reply);
 pub const header_size = serde.encodedSize(Header);
 pub const initial_size_max = 512;

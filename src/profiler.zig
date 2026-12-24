@@ -4,14 +4,13 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 
-const common = @import("prof").common;
-const profiler_message_size_max = common.message_size_max;
+const shared = @import("prof").shared;
+const profiler_message_size_max = shared.message_size_max;
 
-const core = @import("core.zig");
+const control = @import("core/control.zig");
 const datastruct = @import("datastruct.zig");
 const DoublyLinkedList = datastruct.DoublyLinkedList;
 const HashTable = datastruct.HashTable;
-const Key = datastruct.slotmap.Key;
 const global = @import("global.zig");
 const io = @import("io.zig");
 const net = io.net;
@@ -35,22 +34,14 @@ const Profiler = struct {
     waker: io.Waker,
     wake_c: io.Completion,
 
-    state: State,
+    state: enum {
+        stopped,
+        active,
+        stopping,
+    },
     connections: DoublyLinkedList(Connection),
 
-    sessions: HashTable(common.SessionKey, Session, Session.Context),
-};
-
-const State = enum {
-    stopped,
-    active,
-    stopping,
-};
-
-pub const Status = enum {
-    connected,
-    disconnected,
-    ended,
+    sessions: HashTable(shared.SessionKey, Session, Session.Context),
 };
 
 pub fn init() !void {
@@ -152,14 +143,14 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
 
         if (connection.state != .terminating and connection.send_c.state == .idle) {
-            const key = if (connection.session) |session| session.key else common.no_session;
+            const key = if (connection.session) |session| session.key else shared.null_session;
 
             if (connection.reply == null) {
                 if (connection.session) |session| {
                     while (session.requests.first) |node| {
                         const size = serde.serializeBuffer(
-                            connection.send_buffer[common.header_size + connection.write ..],
-                            common.Request,
+                            connection.send_buffer[shared.header_size + connection.write ..],
+                            shared.Request,
                             node.request,
                         ) catch break;
 
@@ -175,26 +166,26 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
             if (connection.send_size == 0) {
                 if (connection.reply) |status| {
                     const size = serde.serializeBuffer(
-                        connection.send_buffer[common.header_size..],
-                        common.Reply,
+                        connection.send_buffer[shared.header_size..],
+                        shared.Reply,
                         .{ .status = status },
                     ) catch unreachable;
 
-                    common.putHeader(&connection.send_buffer, .{
+                    shared.putHeader(&connection.send_buffer, .{
                         .kind = .reply,
                         .session = key,
                         .payload_size = size,
                     });
 
-                    connection.send_size = common.header_size + size;
+                    connection.send_size = shared.header_size + size;
                 } else if (connection.write > 0) {
-                    common.putHeader(&connection.send_buffer, .{
+                    shared.putHeader(&connection.send_buffer, .{
                         .kind = .request,
                         .session = key,
                         .payload_size = connection.write,
                     });
 
-                    connection.send_size = common.header_size + connection.write;
+                    connection.send_size = shared.header_size + connection.write;
                 }
             }
 
@@ -211,11 +202,22 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         profiler.state = .stopped;
 
         var sessions = profiler.sessions.iterator();
-        while (sessions.next()) |session| {
-            if (session.ended) continue;
-            session.ended = true;
-            session.publish();
-        }
+        while (sessions.next()) |session| session.ended = true;
+    }
+
+    var sessions = profiler.sessions.iterator();
+    while (sessions.next()) |session| {
+        if (session.last_status == null) control.pushEvt(.{ .session_added = .{ .id = session.key } });
+
+        const status = session.status();
+        if (status == session.last_status) continue;
+        session.last_status = status;
+
+        control.pushEvt(.{ .session_updated = .{
+            .session = session.key,
+            .name = session.name,
+            .status = status,
+        } });
     }
 
     if (profiler.state == .stopped and profiler.addr != null) {
@@ -251,14 +253,14 @@ fn processPayload(connection: *Connection) !enum { more, end } {
 
     while (true) {
         const buffer = connection.recv_buffer[offset..connection.recv_size];
-        if (buffer.len < common.header_size) break;
+        if (buffer.len < shared.header_size) break;
 
-        const header = try common.getHeader(buffer);
+        const header = try shared.getHeader(buffer);
 
-        const packet_size = common.header_size + header.payload_size;
+        const packet_size = shared.header_size + header.payload_size;
         if (buffer.len < packet_size) break;
 
-        const payload = buffer[common.header_size..packet_size];
+        const payload = buffer[shared.header_size..packet_size];
 
         switch (header.kind) {
             .reply, .request => unreachable,
@@ -288,12 +290,12 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    if (payload.len > common.initial_size_max) return error.Malformed;
+    if (payload.len > shared.initial_size_max) return error.Malformed;
 
-    var msg: common.Initial = undefined;
-    _ = try serde.deserializeBuffer(payload, common.Initial, &msg, t_arena);
+    var msg: shared.Initial = undefined;
+    _ = try serde.deserializeBuffer(payload, shared.Initial, &msg, t_arena);
 
-    if (msg.name.len > common.session_name_max) return error.Malformed;
+    if (msg.name.len > shared.session_name_max) return error.Malformed;
 
     const pool = profiler.pool.allocator();
 
@@ -305,7 +307,7 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
     while (true) {
         global.io.random(&session.key);
-        if (!mem.eql(u8, &session.key, &common.no_session) and
+        if (!mem.eql(u8, &session.key, &shared.null_session) and
             profiler.sessions.get(session.key) == null) break;
     }
     profiler.sessions.insert(session.key, session);
@@ -317,7 +319,7 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
     connection.reply = .ok;
 }
 
-pub fn processData(connection: *Connection, header: common.Header, payload: []u8) !void {
+pub fn processData(connection: *Connection, header: shared.Header, payload: []u8) !void {
     const session = connection.session orelse attach: {
         const session = profiler.sessions.get(header.session) orelse return error.UnknownSession;
         if (session.ended) return error.SessionFinished;
@@ -332,8 +334,8 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
         const t_arena = global.tarena();
         defer global.treset();
 
-        var msg: common.Message = undefined;
-        try serde.deserialize(&reader, common.Message, &msg, t_arena);
+        var msg: shared.Message = undefined;
+        try serde.deserialize(&reader, shared.Message, &msg, t_arena);
 
         const pool = profiler.pool.allocator();
         const arena = session.arena.allocator();
@@ -413,7 +415,6 @@ pub fn processData(connection: *Connection, header: common.Header, payload: []u8
 
     if (header.end) {
         session.ended = true;
-        session.publish();
         log.debug("session end key={x}", .{&session.key});
     }
 }
@@ -426,8 +427,6 @@ fn attach(connection: *Connection, session: *Session) void {
 
     session.connection = connection;
     connection.session = session;
-
-    session.publish();
 }
 
 fn __cancel(_: *io.Completion, _: void) void {
@@ -457,7 +456,7 @@ fn accept(fd: posix.fd_t) !*Connection {
     const connection = try pool.create(Connection);
     errdefer pool.destroy(connection);
 
-    try common.setSocketOptions(fd);
+    try shared.setSocketOptions(fd);
 
     connection.init(fd);
 
@@ -485,7 +484,7 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
             } else |err| {
                 log.err("Process err={}", .{err});
                 if (err != error.BadMagic and connection.session == null) {
-                    const status: common.Reply.Status = switch (err) {
+                    const status: shared.Reply.Status = switch (err) {
                         error.VersionMismatch => .version_mismatch,
                         error.UnknownSession => .unknown_session,
                         error.SessionFinished => .session_finished,
@@ -515,14 +514,14 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, connection.fd, rest);
             } else {
-                const header = common.getHeader(&connection.send_buffer) catch unreachable;
+                const header = shared.getHeader(&connection.send_buffer) catch unreachable;
 
                 if (header.kind == .reply) {
                     if (connection.reply.? != .ok) connection.state = .shutdown;
                     connection.reply = null;
                 } else {
-                    const sent = connection.send_size - common.header_size;
-                    const requests = connection.send_buffer[common.header_size..];
+                    const sent = connection.send_size - shared.header_size;
+                    const requests = connection.send_buffer[shared.header_size..];
                     mem.copyForwards(u8, requests[0 .. connection.write - sent], requests[sent..connection.write]);
                     connection.write -= sent;
                 }
@@ -550,7 +549,7 @@ const Connection = struct {
     send_buffer: [profiler_message_size_max]u8,
     send_size: usize,
     write: usize,
-    reply: ?common.Reply.Status,
+    reply: ?shared.Reply.Status,
     session: ?*Session,
 
     pub fn init(self: *Connection, fd: posix.fd_t) void {
@@ -577,10 +576,7 @@ const Connection = struct {
         if (connection.session) |session| {
             if (session.connection == connection) {
                 session.connection = null;
-                if (!session.ended) {
-                    session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
-                    session.publish();
-                }
+                if (!session.ended) session.disconnected() catch |err| log.err("Disconnect mark err={}", .{err});
             }
         }
         connection.session = null;
@@ -599,27 +595,33 @@ const Connection = struct {
     }
 };
 
+pub const Status = enum {
+    connected,
+    disconnected,
+    ended,
+};
+
 const Session = struct {
     next: ?*Session = null,
     prev: ?*Session = null,
     arena: ArenaAllocator,
-    key: common.SessionKey,
-    entity: Key,
+    key: shared.SessionKey,
     name: []const u8,
     connection: ?*Connection,
     sources: HashTable(u64, SourceNode, SourceNode.Context),
     threads: HashTable(u64, ThreadNode, ThreadNode.Context),
     requests: DoublyLinkedList(RequestNode),
     ended: bool,
+    last_status: ?Status,
 
     pub fn init(self: *Session, name: []const u8) !void {
         self.* = .{
             .arena = .init(global.gpa),
             .key = undefined,
-            .entity = undefined,
             .name = undefined,
             .connection = null,
             .ended = false,
+            .last_status = null,
             .sources = undefined,
             .threads = undefined,
             .requests = .empty,
@@ -630,16 +632,10 @@ const Session = struct {
         self.name = try arena.dupe(u8, name);
         try self.sources.init(1024, .{}, arena);
         try self.threads.init(64, .{}, arena);
-
-        self.entity = try core.insert(core.control.root, .profiler_session);
     }
 
-    fn publish(self: *const Session) void {
-        core.pushEvt(.{ .profiler_session = .{
-            .key = self.entity,
-            .name = self.name,
-            .status = if (self.ended) .ended else if (self.connection != null) .connected else .disconnected,
-        } });
+    fn status(self: *const Session) Status {
+        return if (self.ended) .ended else if (self.connection != null) .connected else .disconnected;
     }
 
     pub fn disconnected(self: *Session) !void {
@@ -656,17 +652,16 @@ const Session = struct {
     }
 
     pub fn deinit(self: *Session) void {
-        if (core.control.entities.get(self.entity)) |entity| core.remove(entity);
         while (self.requests.popFirst()) |node| profiler.pool.allocator().destroy(node);
         self.arena.deinit();
     }
 
     const Context = struct {
-        pub fn hash(_: Context, key: common.SessionKey) u64 {
+        pub fn hash(_: Context, key: shared.SessionKey) u64 {
             return mem.readInt(u64, key[0..8], .little);
         }
 
-        pub fn eql(_: Context, key: common.SessionKey, session: *const Session) bool {
+        pub fn eql(_: Context, key: shared.SessionKey, session: *const Session) bool {
             return mem.eql(u8, &key, &session.key);
         }
     };
@@ -675,7 +670,7 @@ const Session = struct {
 const SourceNode = struct {
     next: ?*SourceNode = null,
     prev: ?*SourceNode = null,
-    source: ?common.SourceLocation = null,
+    source: ?shared.SourceLocation = null,
     key: u64,
 
     pub const Context = struct {
@@ -736,5 +731,5 @@ const FrameNode = struct {
 const RequestNode = struct {
     next: ?*RequestNode = null,
     prev: ?*RequestNode = null,
-    request: common.Request,
+    request: shared.Request,
 };
