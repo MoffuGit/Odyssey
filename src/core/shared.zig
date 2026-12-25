@@ -53,7 +53,8 @@ pub const Event = union(enum) {
 pub const EntityKind = enum {
     root,
     worktree,
-    profiler_session,
+    profiler,
+    session,
 };
 
 pub const Entity = struct {
@@ -64,16 +65,6 @@ pub const Entity = struct {
     prev: ?*Entity = null,
     parent: ?*Entity = null,
     childrens: DoublyLinkedList(Entity) = .empty,
-
-    pub fn session(self: *const Entity) u64 {
-        assert(self.kind == .profiler_session);
-        return self.id.?;
-    }
-
-    pub fn worktree(self: *const Entity) u64 {
-        assert(self.kind == .worktree);
-        return self.id.?;
-    }
 
     pub fn childFromId(self: *Entity, kind: EntityKind, id: u64) ?*Entity {
         var iter = self.childrens.iterator();
@@ -94,21 +85,6 @@ pub const Entity = struct {
         return null;
     }
 
-    pub fn childsFromKind(self: *Entity, kind: EntityKind, arena: Allocator) !SinglyLinkedList(EntityNode) {
-        var childs: SinglyLinkedList(EntityNode) = .empty;
-
-        var iter = self.childrens.iterator();
-        while (iter.next()) |child| {
-            if (child.kind == kind) {
-                const node = try arena.create(EntityNode);
-                node.* = .{ .entity = child };
-                childs.append(node);
-            }
-        }
-
-        return childs;
-    }
-
     pub fn link(self: *Entity, child: *Entity) void {
         child.parent = self;
         self.childrens.append(child);
@@ -117,6 +93,13 @@ pub const Entity = struct {
     pub fn unlink(self: *Entity) void {
         if (self.parent) |p| p.childrens.remove(self);
         self.parent = null;
+    }
+
+    pub fn remove(self: *Entity, entities: anytype) void {
+        while (self.childrens.first) |child| child.remove(entities);
+
+        self.unlink();
+        _ = entities.remove(self.key);
     }
 };
 

@@ -26,44 +26,43 @@ const thread_name_max = 64;
 
 const log = std.log.scoped(.profiler);
 
-pub var profiler: if (enabled) Profiler else struct {} = undefined;
-
-var running: bool = false;
-
-var recording: atomic.Value(bool) = .init(false);
+pub var profiler: if (enabled) Profiler else struct {} = .{};
 
 const Profiler = struct {
-    std_io: Io,
-    arena: heap.ArenaAllocator,
-    future: Io.Future(void),
-    waker: io.Waker,
-    wake_c: io.Completion,
-    quitting: bool,
-    quit_c: io.Completion,
+    running: bool = false,
+    recording: atomic.Value(bool) = .init(false),
 
-    commands: queue.Spsc(u8),
-    session_name: ?[]const u8,
-    session_name_buffer: [session_name_max]u8,
+    std_io: Io = undefined,
+    arena: heap.ArenaAllocator = undefined,
+    future: Io.Future(void) = undefined,
+    waker: io.Waker = .noop,
+    wake_c: io.Completion = .noop,
+    quit_c: io.Completion = .noop,
+    quitting: bool = false,
 
-    state: State,
-    ending: bool,
-    session: ?u64,
-    addr: net.IpAddress,
-    fd: posix.fd_t,
-    backoff_ms: u64,
-    recv_c: io.Completion,
-    send_c: io.Completion,
-    recv_buffer: []u8,
-    recv_size: usize,
+    commands: queue.Spsc(u8) = undefined,
+    session_name_buffer: [session_name_max]u8 = undefined,
+    session_name: ?[]const u8 = null,
 
-    send_buffer: []u8,
-    send_start: usize,
-    send_size: usize,
-    write: usize,
+    state: State = .idle,
+    ending: bool = false,
+    session: ?u64 = null,
+    addr: net.IpAddress = undefined,
+    fd: posix.fd_t = undefined,
+    backoff_ms: u64 = backoff_min_ms,
+    recv_c: io.Completion = .noop,
+    send_c: io.Completion = .noop,
 
-    threads: atomic.Value(?*Thread),
-    drain_next: ?*Thread,
-    next_thread_id: atomic.Value(u64),
+    recv_buffer: []u8 = undefined,
+    recv_size: usize = 0,
+    send_buffer: []u8 = undefined,
+    send_start: usize = 0,
+    send_size: usize = 0,
+    write: usize = 0,
+
+    threads: atomic.Value(?*Thread) = .init(null),
+    drain_next: ?*Thread = null,
+    next_thread_id: atomic.Value(u64) = .init(0),
 };
 
 const State = enum {
@@ -86,36 +85,11 @@ const Cmd = union(enum) {
 };
 
 pub fn init(gpa: mem.Allocator, std_io: Io) !void {
-    if (!enabled or running) return;
+    if (!enabled or profiler.running) return;
 
     profiler = .{
         .std_io = std_io,
         .arena = .init(gpa),
-        .future = undefined,
-        .waker = .noop,
-        .wake_c = .noop,
-        .quitting = false,
-        .quit_c = .noop,
-        .commands = undefined,
-        .session_name = null,
-        .session_name_buffer = undefined,
-        .state = .idle,
-        .ending = false,
-        .session = null,
-        .addr = undefined,
-        .fd = undefined,
-        .backoff_ms = backoff_min_ms,
-        .recv_c = .noop,
-        .send_c = .noop,
-        .recv_buffer = undefined,
-        .recv_size = 0,
-        .send_buffer = undefined,
-        .write = 0,
-        .send_start = 0,
-        .send_size = 0,
-        .threads = .init(null),
-        .drain_next = null,
-        .next_thread_id = .init(0),
     };
     errdefer profiler.arena.deinit();
 
@@ -136,23 +110,22 @@ pub fn init(gpa: mem.Allocator, std_io: Io) !void {
     };
 
     profiler.future = future;
-    running = true;
+    profiler.running = true;
 }
 
 pub fn deinit() void {
-    if (!enabled or !running) return;
+    if (!enabled or !profiler.running) return;
 
     pushCmd(.quit);
     profiler.future.await(profiler.std_io);
     profiler.waker.deinit();
 
     profiler.arena.deinit();
-    profiler = undefined;
-    running = false;
+    profiler = .{};
 }
 
 pub fn startSession(name: []const u8, addr: net.IpAddress) void {
-    if (!enabled or !running) return;
+    if (!enabled or !profiler.running) return;
 
     pushCmd(.{ .start = .{
         .name = name[0..@min(name.len, session_name_max)],
@@ -160,8 +133,13 @@ pub fn startSession(name: []const u8, addr: net.IpAddress) void {
     } });
 }
 
+pub fn recording() bool {
+    if (!enabled) return false;
+    return profiler.recording.load(.acquire);
+}
+
 pub fn endSession() void {
-    if (!enabled or !running) return;
+    if (!enabled or !profiler.running) return;
 
     pushCmd(.end);
 }
@@ -198,7 +176,7 @@ fn __run(started: *Io.Event) !void {
         log.err("Loop err={}", .{err});
     };
 
-    recording.store(false, .release);
+    profiler.recording.store(false, .release);
 
     switch (profiler.state) {
         .idle, .backoff => {},
@@ -332,7 +310,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
     }
 
-    recording.store(profiler.session != null and !profiler.ending, .release);
+    profiler.recording.store(profiler.session != null and !profiler.ending, .release);
 
     if (profiler.quitting) {
         if (profiler.state == .idle or (profiler.state == .backoff and profiler.session == null)) {
@@ -604,7 +582,7 @@ fn discard() void {
 }
 
 fn pushMsg(evt: shared.Event) void {
-    if (!recording.load(.acquire)) return;
+    if (!profiler.recording.load(.acquire)) return;
 
     const t = thread() orelse return;
 
@@ -653,7 +631,7 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
             comptime format: []const u8,
             args: anytype,
         ) void {
-            if (!recording.load(.monotonic)) return;
+            if (!profiler.recording.load(.monotonic)) return;
 
             const location = comptime shared.SourceLocation{
                 .scope = tag,
@@ -675,25 +653,25 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
         }
 
         pub fn tick() void {
-            if (!running) return;
+            if (!profiler.running) return;
 
             profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
         }
 
         pub fn leave() void {
-            if (!recording.load(.monotonic)) return;
+            if (!profiler.recording.load(.monotonic)) return;
 
             pushMsg(.{ .leave_zone = .now(profiler.std_io, .awake) });
         }
 
         pub fn markFrame() void {
-            if (!recording.load(.monotonic)) return;
+            if (!profiler.recording.load(.monotonic)) return;
 
             pushMsg(.{ .mark_frame = .now(profiler.std_io, .awake) });
         }
 
         pub fn setThreadName(comptime format: []const u8, args: anytype) void {
-            if (!running) return;
+            if (!profiler.running) return;
 
             const t = thread() orelse return;
 

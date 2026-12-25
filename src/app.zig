@@ -24,7 +24,7 @@ const renderer = @import("renderer.zig");
 const view = @import("view.zig");
 const win = @import("window.zig");
 
-const prof = @import("profiler/client.zig").scoped(.app);
+const prof = global.profiler.scoped(.app);
 const log = std.log.scoped(.app);
 
 var app: App = undefined;
@@ -226,9 +226,7 @@ pub fn farena() Allocator {
     return app.frame_arena.allocator();
 }
 
-var clicked: u64 = 0;
-var acc: [2]f32 = @splat(0.0);
-var shift: [2]f32 = @splat(0.0);
+const margin = 12.0;
 
 pub fn renderWindow(window_state: *WindowState) !void {
     view.select(&window_state.view);
@@ -239,8 +237,6 @@ pub fn renderWindow(window_state: *WindowState) !void {
         .{ &.{ "button", "border" }, .{ 1.0, 0.0, 0.0, 1.0 } },
         .{ &.{ "button", "text" }, .{ 1.0, 0.0, 0.0, 1.0 } },
         .{ &.{ "button", "hover" }, .{ 0.0, 0.0, 1.0, 1.0 } },
-        .{ &.{ "error", "button", "background" }, .{ 0.0, 1.0, 0.0, 1.0 } },
-        .{ &.{ "error", "button", "border" }, .{ 1.0, 1.0, 1.0, 1.0 } },
     };
 
     var theme: view.Theme = .empty;
@@ -268,66 +264,96 @@ pub fn renderWindow(window_state: *WindowState) !void {
         view.begin(window_state.win, &theme, window_state.resize, app.collection);
         defer view.end();
 
-        view.attr(.height, .grow);
-        view.spacer(.{ .fixed = 100 }, 0.0);
+        view.attr(.size, .grow);
+        view.attr(.axis, .y);
+        view.attr(.background, view.color("background"));
+        view.attr(.text_color, .{ 1.0, 1.0, 1.0, 1.0 });
+
+        view.pushAttr(.parent, view.box(.{ .background = true }));
+        defer view.popAttr(.parent);
 
         {
-            view.attr(.shrink, 1.0);
-            view.attr(.background, view.color("background"));
-            view.attr(.text_color, .{ 1.0, 1.0, 1.0, 1.0 });
-            view.attr(.text_align, .right);
+            view.attr(.width, .grow);
 
-            view.pushAttr(.parent, view.box(.{ .background = true }));
-            view.spacer(.grow, 1.0);
+            view.pushAttr(.parent, view.box(.{}));
+            defer view.popAttr(.parent);
 
-            defer {
-                view.spacer(.grow, 1.0);
-                view.popAttr(.parent);
-            }
+            view.spacer(.{ .fixed = margin }, 0.0);
 
             view.attr(.axis, .y);
 
             view.pushAttr(.parent, view.box(.{}));
-            view.spacer(.grow, 1.0);
+            defer view.popAttr(.parent);
 
-            defer {
-                view.spacer(.grow, 1.0);
-                view.popAttr(.parent);
-            }
+            view.spacer(.{ .fixed = margin }, 0.0);
 
-            if (clicked % 2 == 1) {
-                view.pushAttr(.label, "error");
-            }
-            defer if (clicked % 2 == 1) {
-                view.popAttr(.label);
-            };
-
-            view.attr(.rounded, 12.0);
-            view.attr(.size, .{ .text = 100.0 });
+            view.attr(.width, .{ .text = 24.0 });
+            view.attr(.height, .{ .fixed = 32.0 });
+            view.attr(.font_size, 16.0);
+            view.attr(.rounded, 8.0);
             view.attr(.thickness, 2.0);
             view.attr(.text_align, .center);
-            view.attr(.shift_x, shift[0] + acc[0]);
-            view.attr(.shift_y, shift[1] + acc[1]);
 
-            const button = view.buttonf("{}@@@orange", .{clicked});
-            if (button.clicked) {
-                log.debug("orange got clicked", .{});
-                clicked += 1;
-            }
-
-            if (button.dragging) {
-                acc = view.dragDelta();
-            }
-            if (button.mouse_released) {
-                inline for (0..2) |axis| {
-                    shift[axis] += acc[axis];
-                    acc[axis] = 0;
+            const label = if (global.profiler.recording()) "Stop profiling" else "Start profiling";
+            if (view.buttonf("{s}@@@profiler", .{label}).clicked) {
+                if (global.profiler.recording()) {
+                    global.profiler.endSession();
+                } else {
+                    global.profiler.startSession("Odyssey", constants.profiler_addr);
                 }
             }
+
+            view.spacer(.{ .fixed = margin }, 0.0);
         }
 
-        view.attr(.height, .grow);
-        view.spacer(.{ .fixed = 100.0 }, 0.0);
+        {
+            view.attr(.size, .grow);
+            view.attr(.shrink, 1.0);
+
+            view.pushAttr(.parent, view.box(.{}));
+            defer view.popAttr(.parent);
+
+            view.spacer(.{ .fixed = margin }, 0.0);
+
+            view.attr(.axis, .y);
+
+            view.pushAttr(.parent, view.box(.{}));
+            defer view.popAttr(.parent);
+
+            view.pushAttr(.font_size, 16.0);
+            defer view.popAttr(.font_size);
+
+            view.pushAttr(.text_color, .{ 1.0, 1.0, 1.0, 1.0 });
+            defer view.popAttr(.text_color);
+
+            view.attr(.width, .{ .text = 0.0 });
+            view.attr(.height, .{ .fixed = 24.0 });
+            _ = view.boxf("Sessions@@@sessions", .{}, .{ .text = true });
+
+            var count: usize = 0;
+
+            const profiler = core.root().childFromKind(.profiler) orelse unreachable;
+            var iter = profiler.childrens.iterator();
+            while (iter.next()) |entity| {
+                const session = core.session(entity.id.?) orelse continue;
+
+                view.attr(.width, .{ .text = 0.0 });
+                view.attr(.height, .{ .fixed = 24.0 });
+                _ = view.boxf("{s} ({s})@@@session{x}", .{
+                    session.name(),
+                    @tagName(session.status),
+                    session.id,
+                }, .{ .text = true });
+
+                count += 1;
+            }
+
+            if (count == 0) {
+                view.attr(.width, .{ .text = 0.0 });
+                view.attr(.height, .{ .fixed = 24.0 });
+                _ = view.boxf("No sessions@@@no_sessions", .{}, .{ .text = true });
+            }
+        }
     }
 
     {

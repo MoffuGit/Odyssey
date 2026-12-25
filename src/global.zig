@@ -6,6 +6,8 @@ const testing = std.testing;
 const Io = std.Io;
 const builtin = @import("builtin");
 
+pub const profiler = @import("profiler/client.zig");
+
 pub var cpu_count: usize = 2;
 pub var gpa: Allocator = if (builtin.is_test) testing.allocator else undefined;
 pub var io: Io = if (builtin.is_test) testing.io else undefined;

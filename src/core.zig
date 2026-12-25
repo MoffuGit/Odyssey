@@ -30,7 +30,7 @@ const log = std.log.scoped(.core);
 var core: Core = undefined;
 
 pub const Core = struct {
-    pool: PoolAllocator(&.{ Worktree, ProfilerSession }),
+    pool: PoolAllocator(&.{ Worktree, Session }),
     arena: heap.ArenaAllocator,
 
     commands: SinglyLinkedList(Command),
@@ -42,7 +42,7 @@ pub const Core = struct {
     frame: u64,
 
     worktree_cache: HashTable(u64, Worktree, Context),
-    session_cache: HashTable(u64, ProfilerSession, Context),
+    session_cache: HashTable(u64, Session, Context),
 };
 
 pub fn init() !void {
@@ -72,9 +72,11 @@ pub fn init() !void {
     try control.init();
     errdefer control.deinit();
 
-    const root = control.rootKey();
-    _ = core.entities.put(root, .{ .key = root, .kind = .root, .id = null });
-    core.root = core.entities.getMut(root) orelse unreachable;
+    const key = control.root().key;
+    _ = core.entities.put(key, .{ .key = key, .kind = .root, .id = null });
+    core.root = core.entities.getMut(key) orelse unreachable;
+
+    put(core.root, control.root().childFromKind(.profiler).?.key, .profiler, null);
 }
 
 pub fn deinit() void {
@@ -108,15 +110,15 @@ pub fn processEvents() !void {
 
         switch (evt) {
             .echo => |id| log.debug("echo: {}", .{id}),
-            .session_added => |data| if (data.key) |key| put(core.root, key, .profiler_session, data.id),
+            .session_added => |data| if (data.key) |key| put(core.root.childFromKind(.profiler).?, key, .session, data.id),
             .session_removed => |id| {
                 if (core.session_cache.remove(id)) |cached| pool.destroy(cached);
-                remove(core.root.childFromId(.profiler_session, id) orelse continue);
+                (core.root.childFromKind(.profiler).?.childFromId(.session, id) orelse continue).remove(&core.entities);
             },
             .worktree_added => |data| if (data.key) |key| put(core.root, key, .worktree, data.id),
             .worktree_removed => |id| {
                 if (core.worktree_cache.remove(id)) |cached| pool.destroy(cached);
-                remove(core.root.childFromId(.worktree, id) orelse continue);
+                (core.root.childFromId(.worktree, id) orelse continue).remove(&core.entities);
             },
             .worktree_updated => |data| {
                 const entry = core.worktree_cache.get(data.id) orelse blk: {
@@ -135,7 +137,7 @@ pub fn processEvents() !void {
             },
             .session_updated => |data| {
                 const entry = core.session_cache.get(data.session) orelse blk: {
-                    const entry = try pool.create(ProfilerSession);
+                    const entry = try pool.create(Session);
                     entry.* = .{
                         .id = data.session,
                         .name_buffer = undefined,
@@ -169,23 +171,20 @@ pub fn processEvents() !void {
     try control.wake();
 }
 
-fn put(parent: *Entity, key: slotmap.Key, kind: shared.EntityKind, id: u64) void {
+fn put(parent: *Entity, key: slotmap.Key, kind: shared.EntityKind, id: ?u64) void {
     _ = core.entities.put(key, .{ .key = key, .kind = kind, .id = id });
     parent.link(core.entities.getMut(key) orelse unreachable);
 }
 
-fn remove(entity: *Entity) void {
-    while (entity.childrens.first) |child| remove(child);
-
-    entity.unlink();
-    _ = core.entities.remove(entity.key);
+pub fn root() *Entity {
+    return core.root;
 }
 
 pub fn worktree(id: u64) ?*const Worktree {
     return core.worktree_cache.get(id);
 }
 
-pub fn profilerSession(id: u64) ?*const ProfilerSession {
+pub fn session(id: u64) ?*const Session {
     return core.session_cache.get(id);
 }
 
@@ -224,9 +223,9 @@ pub const Worktree = struct {
     status: shared.WorktreeStatus,
 };
 
-pub const ProfilerSession = struct {
-    next: ?*ProfilerSession = null,
-    prev: ?*ProfilerSession = null,
+pub const Session = struct {
+    next: ?*Session = null,
+    prev: ?*Session = null,
 
     id: u64,
 
@@ -234,7 +233,7 @@ pub const ProfilerSession = struct {
     name_len: u16,
     status: shared.SessionStatus,
 
-    pub fn name(self: *const ProfilerSession) []const u8 {
+    pub fn name(self: *const Session) []const u8 {
         return self.name_buffer[0..self.name_len];
     }
 };

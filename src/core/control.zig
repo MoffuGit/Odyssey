@@ -67,9 +67,13 @@ pub fn init() !void {
     control.messages = try .init(1024, arena);
     control.entities = try .init(arena, entities_capacity);
 
-    const root = try control.entities.reserve();
-    control.entities.insert(root, .{ .key = root, .kind = .root, .id = null });
-    control.root = control.entities.get(root) orelse unreachable;
+    const root_key = try control.entities.reserve();
+    control.entities.insert(root_key, .{ .key = root_key, .kind = .root, .id = null });
+    control.root = control.entities.get(root_key) orelse unreachable;
+
+    const profiler_key = try control.entities.reserve();
+    control.entities.insert(profiler_key, .{ .key = profiler_key, .kind = .profiler, .id = null });
+    control.root.link(control.entities.get(profiler_key) orelse unreachable);
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -94,9 +98,11 @@ pub fn deinit() void {
     control.arena.deinit();
     control = undefined;
 }
-pub fn rootKey() Key {
-    return control.root.key;
+
+pub fn root() *Entity {
+    return control.root;
 }
+
 pub fn wake() !void {
     try control.wakeup.wake();
 }
@@ -186,7 +192,7 @@ fn processPending() void {
 
     while (control.events.pop()) |node| {
         switch (node.event) {
-            .session_added => |*data| data.key = insert(control.root, .profiler_session, data.id) catch |err| key: {
+            .session_added => |*data| data.key = insert(control.root.childFromKind(.profiler).?, .session, data.id) catch |err| key: {
                 log.err("Insert session entity err={}", .{err});
                 break :key null;
             },
@@ -194,8 +200,8 @@ fn processPending() void {
                 log.err("Insert worktree entity err={}", .{err});
                 break :key null;
             },
-            .session_removed => |id| if (control.root.childFromId(.profiler_session, id)) |entity| remove(entity),
-            .worktree_removed => |id| if (control.root.childFromId(.worktree, id)) |entity| remove(entity),
+            .session_removed => |id| if (control.root.childFromKind(.profiler).?.childFromId(.session, id)) |entity| entity.remove(&control.entities),
+            .worktree_removed => |id| if (control.root.childFromId(.worktree, id)) |entity| entity.remove(&control.entities),
             .echo, .session_updated, .worktree_updated => {},
         }
 
@@ -234,11 +240,4 @@ fn insert(parent: *Entity, kind: shared.EntityKind, id: u64) !Key {
     parent.link(control.entities.get(key) orelse unreachable);
 
     return key;
-}
-
-fn remove(entity: *Entity) void {
-    while (entity.childrens.first) |child| remove(child);
-
-    entity.unlink();
-    control.entities.remove(entity.key);
 }

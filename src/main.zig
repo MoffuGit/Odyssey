@@ -13,7 +13,6 @@ const global = @import("global.zig");
 const io = @import("io.zig");
 const log = @import("log.zig");
 const patch = @import("patch.zig");
-const prof = @import("profiler/client.zig");
 const renderer = @import("renderer.zig");
 const scheduler = @import("scheduler.zig");
 const serde = @import("serde.zig");
@@ -28,13 +27,10 @@ pub fn main(init: std.process.Init) !void {
     try global.init(init.gpa, init.io);
     defer global.deinit();
 
-    try prof.init(init.gpa, init.io);
-    defer prof.deinit();
+    try global.profiler.init(init.gpa, init.io);
+    defer global.profiler.deinit();
 
-    prof.startSession("Odyssey", constants.profiler_addr);
-    defer prof.endSession();
-
-    prof.setThreadName("main", .{});
+    global.profiler.setThreadName("main", .{});
 
     var loop: io.Loop = undefined;
 
