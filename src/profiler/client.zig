@@ -56,7 +56,6 @@ const Profiler = struct {
     recv_buffer: []u8 = undefined,
     recv_size: usize = 0,
     send_buffer: []u8 = undefined,
-    send_start: usize = 0,
     send_size: usize = 0,
     write: usize = 0,
 
@@ -246,7 +245,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 if (socket()) |fd| {
                     if (profiler.session) |session| {
                         if (profiler.send_size == 0) {
-                            profiler.send_start = shared.putHeader(profiler.send_buffer, .{
+                            shared.putHeader(profiler.send_buffer, .{
                                 .kind = .events,
                                 .session = session,
                                 .payload_size = profiler.write,
@@ -262,9 +261,8 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                             },
                         ) catch unreachable;
 
-                        profiler.send_start = shared.putHeader(profiler.send_buffer, .{
+                        shared.putHeader(profiler.send_buffer, .{
                             .kind = .initial,
-                            .session = null,
                             .payload_size = size,
                         });
 
@@ -290,7 +288,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
     if (connected() and profiler.send_c.state == .idle) {
         if (profiler.send_size == 0 and (profiler.write > 0 or should_end)) {
-            profiler.send_start = shared.putHeader(profiler.send_buffer, .{
+            shared.putHeader(profiler.send_buffer, .{
                 .kind = .events,
                 .end = should_end,
                 .session = profiler.session.?,
@@ -305,7 +303,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 &profiler.send_c,
                 __send,
                 profiler.fd,
-                profiler.send_buffer[profiler.send_start..profiler.send_size],
+                profiler.send_buffer[0..profiler.send_size],
             );
         }
     }
@@ -455,7 +453,8 @@ fn processReply(header: shared.Header, payload: []u8) !void {
             if (profiler.state != .starting) return error.UnexpectedReply;
 
             profiler.backoff_ms = backoff_min_ms;
-            profiler.session = header.session orelse return error.UnexpectedReply;
+            if (header.session == shared.null_session) return error.UnexpectedReply;
+            profiler.session = header.session;
             discard();
 
             profiler.state = .recording;
@@ -507,7 +506,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const header = ((shared.getHeader(profiler.send_buffer[profiler.send_start..]) catch unreachable) orelse unreachable).header;
+                const header = ((shared.getHeader(profiler.send_buffer) catch unreachable) orelse unreachable).header;
 
                 if (header.kind == .initial) {
                     profiler.send_size = 0;

@@ -148,7 +148,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
 
         if (connection.state != .terminating and connection.send_c.state == .idle) {
-            const key: ?u64 = if (connection.session) |session| session.key else null;
+            const key = if (connection.session) |session| session.key else shared.null_session;
 
             if (connection.reply == null) {
                 if (connection.session) |session| {
@@ -176,7 +176,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                         .{ .status = status },
                     ) catch unreachable;
 
-                    connection.send_start = shared.putHeader(&connection.send_buffer, .{
+                    shared.putHeader(&connection.send_buffer, .{
                         .kind = .reply,
                         .session = key,
                         .payload_size = size,
@@ -184,7 +184,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
 
                     connection.send_size = shared.header_size + size;
                 } else if (connection.write > 0) {
-                    connection.send_start = shared.putHeader(&connection.send_buffer, .{
+                    shared.putHeader(&connection.send_buffer, .{
                         .kind = .request,
                         .session = key,
                         .payload_size = connection.write,
@@ -194,7 +194,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 }
             }
 
-            if (connection.send_size > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[connection.send_start..connection.send_size]);
+            if (connection.send_size > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[0..connection.send_size]);
         }
     }
 
@@ -315,7 +315,7 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 
     while (true) {
         global.io.random(mem.asBytes(&session.key));
-        if (profiler.sessions.get(session.key) == null) break;
+        if (session.key != shared.null_session and profiler.sessions.get(session.key) == null) break;
     }
     profiler.sessions.insert(session.key, session);
 
@@ -327,7 +327,8 @@ pub fn processInitial(connection: *Connection, payload: []u8) !void {
 }
 
 pub fn processData(connection: *Connection, header: shared.Header, payload: []u8) !void {
-    const key = header.session orelse return error.UnknownSession;
+    const key = header.session;
+    if (key == shared.null_session) return error.UnknownSession;
 
     const session = connection.session orelse attach: {
         const session = profiler.sessions.get(key) orelse return error.UnknownSession;
@@ -519,7 +520,7 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, connection.fd, rest);
             } else {
-                const header = ((shared.getHeader(connection.send_buffer[connection.send_start..]) catch unreachable) orelse unreachable).header;
+                const header = ((shared.getHeader(&connection.send_buffer) catch unreachable) orelse unreachable).header;
 
                 if (header.kind == .reply) {
                     if (connection.reply.? != .ok) connection.state = .shutdown;
@@ -552,7 +553,6 @@ const Connection = struct {
     recv_buffer: [profiler_message_size_max]u8,
     recv_size: usize,
     send_buffer: [profiler_message_size_max]u8,
-    send_start: usize,
     send_size: usize,
     write: usize,
     reply: ?shared.Reply.Status,
@@ -567,7 +567,6 @@ const Connection = struct {
             .recv_buffer = undefined,
             .recv_size = 0,
             .send_buffer = undefined,
-            .send_start = 0,
             .send_size = 0,
             .write = 0,
             .reply = null,

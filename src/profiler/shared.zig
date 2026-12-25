@@ -2,10 +2,11 @@ const std = @import("std");
 const Io = std.Io;
 const Timestamp = Io.Timestamp;
 
+const constants = @import("../constants.zig");
+pub const message_size_max = constants.MiB;
 const posix = @import("../io.zig").posix;
 const serde = @import("../serde.zig");
 
-pub const message_size_max = 1 << 20;
 pub const tcp_keepidle_s = 5;
 pub const tcp_keepintvl_s = 2;
 pub const tcp_keepcnt = 3;
@@ -20,19 +21,20 @@ pub fn setSocketOptions(fd: posix.fd_t) !void {
 }
 
 pub const magic = "ODYP".*;
-pub const version: u16 = 3;
+pub const version: u16 = 1;
 
 pub const reply_size = serde.encodedSize(Reply);
 pub const header_size = serde.encodedSize(Header);
 pub const initial_size_max = 512;
 pub const session_name_max = 256;
+pub const null_session: u64 = 0;
 
 pub const Header = struct {
     magic: [4]u8,
     version: u16,
     kind: Kind,
     end: bool,
-    session: ?u64,
+    session: u64,
     payload_size: u32,
 };
 
@@ -65,15 +67,14 @@ pub const Reply = struct {
 };
 
 const Options = struct {
-    kind: Kind,
     end: bool = false,
-    session: ?u64,
+    kind: Kind,
+    session: u64,
     payload_size: usize,
 };
 
-pub fn putHeader(buffer: []u8, opts: Options) usize {
-    var header: [header_size]u8 = undefined;
-    const size = serde.serializeBuffer(&header, Header, .{
+pub fn putHeader(buffer: []u8, opts: Options) void {
+    _ = serde.serializeBuffer(buffer[0..header_size], Header, .{
         .magic = magic,
         .version = version,
         .kind = opts.kind,
@@ -81,11 +82,6 @@ pub fn putHeader(buffer: []u8, opts: Options) usize {
         .session = opts.session,
         .payload_size = @intCast(opts.payload_size),
     }) catch unreachable;
-
-    const start = header_size - size;
-    @memcpy(buffer[start..header_size], header[0..size]);
-
-    return start;
 }
 
 pub const Parsed = struct {
