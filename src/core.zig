@@ -101,7 +101,7 @@ pub fn processEvents() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    const buffer: []const u8 = core.events.pop(t_arena, global.io) catch &.{};
+    const buffer: []const u8 = core.events.popAlloc(t_arena, global.io) catch &.{};
 
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {

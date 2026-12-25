@@ -213,7 +213,7 @@ fn processMessages() !void {
     const t_arena = global.tarena();
     defer global.treset();
 
-    const buffer = control.messages.pop(t_arena, global.io) catch return;
+    const buffer = control.messages.popAlloc(t_arena, global.io) catch return;
 
     var reader: Io.Reader = .fixed(buffer);
     while (reader.bufferedLen() > 0) {

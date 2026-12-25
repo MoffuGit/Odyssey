@@ -184,11 +184,12 @@ fn __run(started: *Io.Event) !void {
 }
 
 pub fn processCommands() !void {
-    var buffer: [cmd_queue_size * 2]u8 = undefined;
+    var cmd_buffer: [cmd_queue_size]u8 = undefined;
+    const bytes = try profiler.commands.pop(&cmd_buffer, profiler.std_io);
+
+    var buffer: [cmd_queue_size]u8 = undefined;
     var fixed: heap.FixedBufferAllocator = .init(&buffer);
     const allocator = fixed.allocator();
-
-    const bytes = try profiler.commands.pop(allocator, profiler.std_io);
 
     var reader: Io.Reader = .fixed(bytes);
     while (reader.bufferedLen() > 0) {
@@ -550,34 +551,35 @@ fn drain() bool {
     const head = profiler.threads.load(.acquire) orelse return true;
     const first = profiler.drain_next orelse head;
 
-    var free: heap.FixedBufferAllocator = .init(profiler.send_buffer[shared.header_size + profiler.write ..]);
-    const allocator = free.allocator();
     var emptied = true;
 
     var curr = first;
     while (true) {
-        _ = curr.queue.pop(allocator, profiler.std_io) catch |err| {
-            if (err == error.OutOfMemory) {
+        const bytes: []const u8 = curr.queue.pop(
+            profiler.send_buffer[shared.header_size + profiler.write ..],
+            profiler.std_io,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => {
                 emptied = false;
                 break;
-            }
+            },
+            else => &.{},
         };
+        profiler.write += bytes.len;
 
         curr = curr.next orelse head;
         if (curr == first) break;
     }
 
     profiler.drain_next = curr;
-    profiler.write += free.end_index;
 
     return emptied;
 }
 
 fn discard() void {
-    var free: heap.FixedBufferAllocator = .init(profiler.send_buffer[shared.header_size..]);
     var it = profiler.threads.load(.acquire);
     while (it) |t| : (it = t.next) {
-        _ = t.queue.pop(free.allocator(), profiler.std_io) catch {};
+        _ = t.queue.pop(profiler.send_buffer[shared.header_size..], profiler.std_io) catch {};
     }
     profiler.write = 0;
 }

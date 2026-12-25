@@ -93,7 +93,7 @@ pub fn Spsc(T: type) type {
             }
         }
 
-        pub fn pop(self: *@This(), allocator: Allocator, io: Io) ![]T {
+        pub fn popAlloc(self: *@This(), allocator: Allocator, io: Io) ![]T {
             if (self.closed.load(.monotonic)) return error.Closed;
 
             const read = self.consumer.load(.monotonic);
@@ -127,6 +127,11 @@ pub fn Spsc(T: type) type {
 
             return buffer;
         }
+
+        pub fn pop(self: *@This(), buffer: []T, io: Io) ![]T {
+            var fixed: std.heap.FixedBufferAllocator = .init(std.mem.sliceAsBytes(buffer));
+            return self.popAlloc(fixed.allocator(), io);
+        }
     };
 }
 
@@ -140,7 +145,7 @@ test "Basic spsc" {
     try queue.push(&.{ 1, 2, 3 }, io);
 
     {
-        const readed = try queue.pop(gpa, io);
+        const readed = try queue.popAlloc(gpa, io);
         defer gpa.free(readed);
 
         try testing.expectEqual(3, readed.len);
@@ -148,7 +153,7 @@ test "Basic spsc" {
 
     try queue.push(&.{ 4, 5, 6, 7 }, io);
 
-    const readed = try queue.pop(gpa, io);
+    const readed = try queue.popAlloc(gpa, io);
     defer gpa.free(readed);
 
     try testing.expectEqual(4, readed.len);
