@@ -14,7 +14,6 @@ const net = io.net;
 const posix = io.posix;
 const serde = @import("../serde.zig");
 pub const shared = @import("shared.zig");
-const profiler_message_size_max = shared.message_size_max;
 const session_name_max = shared.session_name_max;
 
 const quit_ms = 1000;
@@ -53,11 +52,8 @@ const Profiler = struct {
     recv_c: io.Completion = .noop,
     send_c: io.Completion = .noop,
 
-    recv_buffer: []u8 = undefined,
-    recv_size: usize = 0,
-    send_buffer: []u8 = undefined,
-    send_size: usize = 0,
-    write: usize = 0,
+    recv: shared.Recv = .{},
+    send: shared.Send = .{},
 
     threads: atomic.Value(?*Thread) = .init(null),
     drain_next: ?*Thread = null,
@@ -93,8 +89,6 @@ pub fn init(gpa: mem.Allocator, std_io: Io) !void {
     errdefer profiler.arena.deinit();
 
     const arena = profiler.arena.allocator();
-    profiler.send_buffer = try arena.alloc(u8, profiler_message_size_max);
-    profiler.recv_buffer = try arena.alloc(u8, profiler_message_size_max);
     profiler.commands = try .init(cmd_queue_size, arena);
 
     var started: Io.Event = .unset;
@@ -230,10 +224,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
     {
         posix.close(profiler.fd);
 
-        if (profiler.session == null) {
-            profiler.write = 0;
-            profiler.send_size = 0;
-        }
+        if (profiler.session == null) profiler.send.reset();
 
         backoff();
     }
@@ -242,36 +233,17 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         if (profiler.session != null or profiler.session_name != null) {
             if (socket()) |fd| {
                 if (profiler.session) |session| {
-                    if (profiler.send_size == 0) {
-                        shared.putHeader(profiler.send_buffer, .{
-                            .kind = .events,
-                            .session = session,
-                            .payload_size = profiler.write,
-                        });
-                        profiler.send_size = shared.header_size + profiler.write;
-                    }
+                    if (!profiler.send.pending()) profiler.send.prepare(.{ .kind = .events, .session = session });
                 } else {
-                    const size = serde.serializeBuffer(
-                        profiler.send_buffer[shared.header_size..],
-                        shared.Initial,
-                        .{
-                            .name = profiler.session_name.?,
-                        },
-                    ) catch unreachable;
+                    profiler.send.reset();
+                    profiler.send.append(shared.Initial, .{ .name = profiler.session_name.? }) catch unreachable;
+                    profiler.send.prepare(.{ .kind = .initial, .session = shared.null_session });
 
-                    shared.putHeader(profiler.send_buffer, .{
-                        .session = shared.null_session,
-                        .kind = .initial,
-                        .payload_size = size,
-                    });
-
-                    profiler.write = 0;
-                    profiler.send_size = shared.header_size + size;
                     profiler.ending = false;
                 }
 
                 profiler.fd = fd;
-                profiler.recv_size = 0;
+                profiler.recv.reset();
                 profiler.state = .connecting;
 
                 io.connect(&profiler.recv_c, __connect, profiler.fd, profiler.addr);
@@ -289,25 +261,11 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         }
 
         if (profiler.send_c.state == .idle) {
-            if (profiler.send_size == 0 and (profiler.write > 0 or end)) {
-                shared.putHeader(profiler.send_buffer, .{
-                    .kind = .events,
-                    .end = end,
-                    .session = profiler.session.?,
-                    .payload_size = profiler.write,
-                });
-
-                profiler.send_size = shared.header_size + profiler.write;
+            if (!profiler.send.pending() and (profiler.send.write > 0 or end)) {
+                profiler.send.prepare(.{ .kind = .events, .end = end, .session = profiler.session.? });
             }
 
-            if (profiler.send_size > 0) {
-                io.send(
-                    &profiler.send_c,
-                    __send,
-                    profiler.fd,
-                    profiler.send_buffer[0..profiler.send_size],
-                );
-            }
+            if (profiler.send.pending()) io.send(&profiler.send_c, __send, profiler.fd, profiler.send.frame());
         }
     }
 
@@ -367,7 +325,7 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
             disconnect(true);
         } else {
             profiler.state = if (profiler.session != null) .recording else .starting;
-            io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer);
+            io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv.free());
         }
     } else |_| {
         disconnect(true);
@@ -377,28 +335,20 @@ fn __connect(_: *io.Completion, res: io.ConnectError!void) void {
 }
 
 fn processPayload() !void {
-    var offset: usize = 0;
-
     while (profiler.state != .disconnecting) {
-        const buffer = profiler.recv_buffer[offset..profiler.recv_size];
-        const parsed = try shared.getHeader(buffer) orelse break;
-        const header = parsed.header;
-
-        const packet_size = parsed.size + header.payload_size;
-        if (buffer.len < packet_size) break;
+        const header = try profiler.recv.header() orelse break;
+        const payload = profiler.recv.payload(header) orelse break;
 
         switch (header.kind) {
-            .reply => try processReply(header, buffer[parsed.size..packet_size]),
-            .request => try processRequest(buffer[parsed.size..packet_size]),
+            .reply => try processReply(header, payload),
+            .request => try processRequest(payload),
             else => unreachable,
         }
 
-        offset += packet_size;
+        profiler.recv.consume(header);
     }
 
-    const rest = profiler.recv_buffer[offset..profiler.recv_size];
-    @memmove(profiler.recv_buffer[0..rest.len], rest);
-    profiler.recv_size = rest.len;
+    profiler.recv.compact();
 }
 
 fn processRequest(payload: []u8) !void {
@@ -435,16 +385,11 @@ fn processRequest(payload: []u8) !void {
 }
 
 fn appendEvent(thread_id: u64, evt: shared.Event) serde.SerializeError!void {
-    const size = try serde.serializeBuffer(
-        profiler.send_buffer[shared.header_size + profiler.write ..],
-        shared.Message,
-        .{
-            .id = 0,
-            .thread_id = thread_id,
-            .event = evt,
-        },
-    );
-    profiler.write += size;
+    try profiler.send.append(shared.Message, .{
+        .id = 0,
+        .thread_id = thread_id,
+        .event = evt,
+    });
 }
 
 fn processReply(header: shared.Header, payload: []u8) !void {
@@ -480,7 +425,7 @@ fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
             if (n == 0) {
                 disconnect(false);
             } else {
-                profiler.recv_size += n;
+                profiler.recv.fill(n);
 
                 processPayload() catch |err| {
                     log.err("Process err={}", .{err});
@@ -489,7 +434,7 @@ fn __recv(_: *io.Completion, res: io.RecvError!usize) void {
                 };
 
                 if (profiler.state != .disconnecting) {
-                    io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv_buffer[profiler.recv_size..]);
+                    io.recv(&profiler.recv_c, __recv, profiler.fd, profiler.recv.free());
                 }
             }
         } else |err| {
@@ -509,21 +454,9 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, profiler.fd, rest);
             } else {
-                const header = ((shared.getHeader(profiler.send_buffer) catch unreachable) orelse unreachable).header;
+                const header = profiler.send.complete();
 
-                if (header.kind == .initial) {
-                    profiler.send_size = 0;
-                } else {
-                    const sent = profiler.send_size - shared.header_size;
-                    const events = profiler.send_buffer[shared.header_size..];
-                    mem.copyForwards(u8, events[0 .. profiler.write - sent], events[sent..profiler.write]);
-                    profiler.write -= sent;
-                    profiler.send_size = 0;
-
-                    if (header.end) {
-                        disconnect(false);
-                    }
-                }
+                if (header.end) disconnect(false);
             }
         } else |err| {
             log.err("Send err={}", .{err});
@@ -555,17 +488,13 @@ fn drain() bool {
 
     var curr = first;
     while (true) {
-        const bytes: []const u8 = curr.queue.pop(
-            profiler.send_buffer[shared.header_size + profiler.write ..],
-            profiler.std_io,
-        ) catch |err| switch (err) {
+        _ = curr.queue.popAlloc(profiler.send.allocator(), profiler.std_io) catch |err| switch (err) {
             error.OutOfMemory => {
                 emptied = false;
                 break;
             },
-            else => &.{},
+            else => {},
         };
-        profiler.write += bytes.len;
 
         curr = curr.next orelse head;
         if (curr == first) break;
@@ -579,9 +508,9 @@ fn drain() bool {
 fn discard() void {
     var it = profiler.threads.load(.acquire);
     while (it) |t| : (it = t.next) {
-        _ = t.queue.pop(profiler.send_buffer[shared.header_size..], profiler.std_io) catch {};
+        _ = t.queue.popAlloc(profiler.send.allocator(), profiler.std_io) catch {};
+        profiler.send.discard();
     }
-    profiler.write = 0;
 }
 
 fn pushMsg(evt: shared.Event) void {

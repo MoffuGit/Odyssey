@@ -14,7 +14,6 @@ const net = io.net;
 const posix = io.posix;
 const PoolAllocator = @import("pool_allocator.zig").PoolAllocator;
 const shared = @import("profiler/shared.zig");
-const profiler_message_size_max = shared.message_size_max;
 pub const session_name_max = shared.session_name_max;
 const serde = @import("serde.zig");
 
@@ -153,13 +152,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
             if (connection.reply == null) {
                 if (connection.session) |session| {
                     while (session.requests.first) |node| {
-                        const size = serde.serializeBuffer(
-                            connection.send_buffer[shared.header_size + connection.write ..],
-                            shared.Request,
-                            node.request,
-                        ) catch break;
-
-                        connection.write += size;
+                        connection.send.append(shared.Request, node.request) catch break;
 
                         session.requests.remove(node);
 
@@ -168,33 +161,16 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                 }
             }
 
-            if (connection.send_size == 0) {
+            if (!connection.send.pending()) {
                 if (connection.reply) |status| {
-                    const size = serde.serializeBuffer(
-                        connection.send_buffer[shared.header_size..],
-                        shared.Reply,
-                        .{ .status = status },
-                    ) catch unreachable;
-
-                    shared.putHeader(&connection.send_buffer, .{
-                        .kind = .reply,
-                        .session = key,
-                        .payload_size = size,
-                    });
-
-                    connection.send_size = shared.header_size + size;
-                } else if (connection.write > 0) {
-                    shared.putHeader(&connection.send_buffer, .{
-                        .kind = .request,
-                        .session = key,
-                        .payload_size = connection.write,
-                    });
-
-                    connection.send_size = shared.header_size + connection.write;
+                    connection.send.append(shared.Reply, .{ .status = status }) catch unreachable;
+                    connection.send.prepare(.{ .kind = .reply, .session = key });
+                } else if (connection.send.write > 0) {
+                    connection.send.prepare(.{ .kind = .request, .session = key });
                 }
             }
 
-            if (connection.send_size > 0) io.send(&connection.send_c, __send, connection.fd, connection.send_buffer[0..connection.send_size]);
+            if (connection.send.pending()) io.send(&connection.send_c, __send, connection.fd, connection.send.frame());
         }
     }
 
@@ -258,17 +234,8 @@ fn listen() !void {
 }
 
 fn processPayload(connection: *Connection) !enum { more, end } {
-    var offset: usize = 0;
-
-    while (true) {
-        const buffer = connection.recv_buffer[offset..connection.recv_size];
-        const parsed = try shared.getHeader(buffer) orelse break;
-        const header = parsed.header;
-
-        const packet_size = parsed.size + header.payload_size;
-        if (buffer.len < packet_size) break;
-
-        const payload = buffer[parsed.size..packet_size];
+    while (try connection.recv.header()) |header| {
+        const payload = connection.recv.payload(header) orelse break;
 
         switch (header.kind) {
             .reply, .request => unreachable,
@@ -282,12 +249,10 @@ fn processPayload(connection: *Connection) !enum { more, end } {
             },
         }
 
-        offset += packet_size;
+        connection.recv.consume(header);
     }
 
-    const rest = connection.recv_buffer[offset..connection.recv_size];
-    @memmove(connection.recv_buffer[0..rest.len], rest);
-    connection.recv_size = rest.len;
+    connection.recv.compact();
 
     return .more;
 }
@@ -444,7 +409,7 @@ fn __accept(_: *io.Completion, res: anyerror!posix.fd_t) void {
 
     if (res) |fd| {
         if (accept(fd)) |connection| {
-            io.recv(&connection.recv_c, __recv, connection.fd, &connection.recv_buffer);
+            io.recv(&connection.recv_c, __recv, connection.fd, connection.recv.free());
         } else |err| {
             log.err("Accept err={}", .{err});
             posix.close(fd);
@@ -480,11 +445,11 @@ fn __recv(c: *io.Completion, res: io.RecvError!usize) void {
         const n = res catch 0;
 
         if (n > 0) {
-            connection.recv_size += n;
+            connection.recv.fill(n);
 
             if (processPayload(connection)) |progress| {
                 if (progress != .end) {
-                    io.recv(&connection.recv_c, __recv, connection.fd, connection.recv_buffer[connection.recv_size..]);
+                    io.recv(&connection.recv_c, __recv, connection.fd, connection.recv.free());
                     should_shutdown = false;
                 }
             } else |err| {
@@ -520,19 +485,12 @@ fn __send(c: *io.Completion, res: io.SendError!usize) void {
             if (rest.len > 0) {
                 io.send(c, __send, connection.fd, rest);
             } else {
-                const header = ((shared.getHeader(&connection.send_buffer) catch unreachable) orelse unreachable).header;
+                const header = connection.send.complete();
 
                 if (header.kind == .reply) {
                     if (connection.reply.? != .ok) connection.state = .shutdown;
                     connection.reply = null;
-                } else {
-                    const sent = connection.send_size - shared.header_size;
-                    const requests = connection.send_buffer[shared.header_size..];
-                    mem.copyForwards(u8, requests[0 .. connection.write - sent], requests[sent..connection.write]);
-                    connection.write -= sent;
                 }
-
-                connection.send_size = 0;
             }
         } else |err| {
             log.err("Send err={}", .{err});
@@ -550,11 +508,8 @@ const Connection = struct {
     state: enum { open, shutdown, terminating },
     recv_c: io.Completion,
     send_c: io.Completion,
-    recv_buffer: [profiler_message_size_max]u8,
-    recv_size: usize,
-    send_buffer: [profiler_message_size_max]u8,
-    send_size: usize,
-    write: usize,
+    recv: shared.Recv,
+    send: shared.Send,
     reply: ?shared.Reply.Status,
     session: ?*Session,
 
@@ -564,11 +519,8 @@ const Connection = struct {
             .state = .open,
             .recv_c = .noop,
             .send_c = .noop,
-            .recv_buffer = undefined,
-            .recv_size = 0,
-            .send_buffer = undefined,
-            .send_size = 0,
-            .write = 0,
+            .recv = .{},
+            .send = .{},
             .reply = null,
             .session = null,
         };
