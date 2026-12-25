@@ -237,75 +237,76 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
         backoff();
     }
 
-    var should_end = false;
-
-    switch (profiler.state) {
-        .idle => {
-            if (profiler.session != null or profiler.session_name != null) {
-                if (socket()) |fd| {
-                    if (profiler.session) |session| {
-                        if (profiler.send_size == 0) {
-                            shared.putHeader(profiler.send_buffer, .{
-                                .kind = .events,
-                                .session = session,
-                                .payload_size = profiler.write,
-                            });
-                            profiler.send_size = shared.header_size + profiler.write;
-                        }
-                    } else {
-                        const size = serde.serializeBuffer(
-                            profiler.send_buffer[shared.header_size..],
-                            shared.Initial,
-                            .{
-                                .name = profiler.session_name.?,
-                            },
-                        ) catch unreachable;
-
+    if (profiler.state == .idle) {
+        if (profiler.session != null or profiler.session_name != null) {
+            if (socket()) |fd| {
+                if (profiler.session) |session| {
+                    if (profiler.send_size == 0) {
                         shared.putHeader(profiler.send_buffer, .{
-                            .session = shared.null_session,
-                            .kind = .initial,
-                            .payload_size = size,
+                            .kind = .events,
+                            .session = session,
+                            .payload_size = profiler.write,
                         });
-
-                        profiler.write = 0;
-                        profiler.send_size = shared.header_size + size;
-                        profiler.ending = false;
+                        profiler.send_size = shared.header_size + profiler.write;
                     }
+                } else {
+                    const size = serde.serializeBuffer(
+                        profiler.send_buffer[shared.header_size..],
+                        shared.Initial,
+                        .{
+                            .name = profiler.session_name.?,
+                        },
+                    ) catch unreachable;
 
-                    profiler.fd = fd;
-                    profiler.recv_size = 0;
-                    profiler.state = .connecting;
+                    shared.putHeader(profiler.send_buffer, .{
+                        .session = shared.null_session,
+                        .kind = .initial,
+                        .payload_size = size,
+                    });
 
-                    io.connect(&profiler.recv_c, __connect, profiler.fd, profiler.addr);
-                } else |err| {
-                    log.err("Socket err={}", .{err});
-                    backoff();
+                    profiler.write = 0;
+                    profiler.send_size = shared.header_size + size;
+                    profiler.ending = false;
                 }
+
+                profiler.fd = fd;
+                profiler.recv_size = 0;
+                profiler.state = .connecting;
+
+                io.connect(&profiler.recv_c, __connect, profiler.fd, profiler.addr);
+            } else |err| {
+                log.err("Socket err={}", .{err});
+                backoff();
             }
-        },
-        .recording => should_end = drain() and profiler.ending,
-        else => {},
+        }
     }
 
-    if (connected() and profiler.send_c.state == .idle) {
-        if (profiler.send_size == 0 and (profiler.write > 0 or should_end)) {
-            shared.putHeader(profiler.send_buffer, .{
-                .kind = .events,
-                .end = should_end,
-                .session = profiler.session.?,
-                .payload_size = profiler.write,
-            });
-
-            profiler.send_size = shared.header_size + profiler.write;
+    if (connected()) {
+        var end = false;
+        if (profiler.state == .recording) {
+            end = drain() and profiler.ending;
         }
 
-        if (profiler.send_size > 0) {
-            io.send(
-                &profiler.send_c,
-                __send,
-                profiler.fd,
-                profiler.send_buffer[0..profiler.send_size],
-            );
+        if (profiler.send_c.state == .idle) {
+            if (profiler.send_size == 0 and (profiler.write > 0 or end)) {
+                shared.putHeader(profiler.send_buffer, .{
+                    .kind = .events,
+                    .end = end,
+                    .session = profiler.session.?,
+                    .payload_size = profiler.write,
+                });
+
+                profiler.send_size = shared.header_size + profiler.write;
+            }
+
+            if (profiler.send_size > 0) {
+                io.send(
+                    &profiler.send_c,
+                    __send,
+                    profiler.fd,
+                    profiler.send_buffer[0..profiler.send_size],
+                );
+            }
         }
     }
 
