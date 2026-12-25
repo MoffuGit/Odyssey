@@ -262,6 +262,7 @@ fn __wake(c: *io.Completion, res: anyerror!void) void {
                         ) catch unreachable;
 
                         shared.putHeader(profiler.send_buffer, .{
+                            .session = shared.null_session,
                             .kind = .initial,
                             .payload_size = size,
                         });
