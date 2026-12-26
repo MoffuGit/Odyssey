@@ -19,7 +19,7 @@ const serde = @import("serde.zig");
 
 const log = std.log.scoped(.profiler);
 
-pub var profiler: Profiler = undefined;
+pub var profiler: *Profiler = undefined;
 
 const Profiler = struct {
     arena: ArenaAllocator,
@@ -44,19 +44,26 @@ const Profiler = struct {
 };
 
 pub fn init() !void {
-    profiler = .{
-        .arena = .init(global.gpa),
-        .pool = undefined,
-        .addr = null,
-        .state = .stopped,
-        .fd = null,
-        .accept_c = .noop,
-        .accepting = false,
-        .waker = .noop,
-        .wake_c = .noop,
-        .connections = .empty,
-        .sessions = undefined,
-    };
+    {
+        var arena: ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        profiler = try arena.allocator().create(Profiler);
+        profiler.* = .{
+            .arena = arena,
+            .pool = undefined,
+            .addr = null,
+            .state = .stopped,
+            .fd = null,
+            .accept_c = .noop,
+            .accepting = false,
+            .waker = .noop,
+            .wake_c = .noop,
+            .connections = .empty,
+            .sessions = undefined,
+        };
+    }
+
     errdefer profiler.arena.deinit();
 
     const arena = profiler.arena.allocator();

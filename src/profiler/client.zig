@@ -25,10 +25,9 @@ const thread_name_max = 64;
 
 const log = std.log.scoped(.profiler);
 
-pub var profiler: if (enabled) Profiler else struct {} = .{};
+pub var profiler: *Profiler = undefined;
 
 const Profiler = struct {
-    running: bool = false,
     recording: atomic.Value(bool) = .init(false),
 
     std_io: Io = undefined,
@@ -80,16 +79,21 @@ const Cmd = union(enum) {
 };
 
 pub fn init(gpa: mem.Allocator, std_io: Io) !void {
-    if (!enabled or profiler.running) return;
+    if (!enabled) return;
 
-    profiler = .{
-        .std_io = std_io,
-        .arena = .init(gpa),
-    };
+    {
+        var arena: heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+
+        profiler = try arena.allocator().create(Profiler);
+        profiler.* = .{
+            .std_io = std_io,
+            .arena = arena,
+        };
+    }
     errdefer profiler.arena.deinit();
 
-    const arena = profiler.arena.allocator();
-    profiler.commands = try .init(cmd_queue_size, arena);
+    profiler.commands = try .init(cmd_queue_size, profiler.arena.allocator());
 
     var started: Io.Event = .unset;
     var result: anyerror!void = {};
@@ -103,22 +107,21 @@ pub fn init(gpa: mem.Allocator, std_io: Io) !void {
     };
 
     profiler.future = future;
-    profiler.running = true;
 }
 
 pub fn deinit() void {
-    if (!enabled or !profiler.running) return;
+    if (!enabled) return;
 
     pushCmd(.quit);
     profiler.future.await(profiler.std_io);
     profiler.waker.deinit();
 
     profiler.arena.deinit();
-    profiler = .{};
+    profiler = undefined;
 }
 
 pub fn startSession(name: []const u8, addr: net.IpAddress) void {
-    if (!enabled or !profiler.running) return;
+    if (!enabled) return;
 
     pushCmd(.{ .start = .{
         .name = name[0..@min(name.len, session_name_max)],
@@ -132,7 +135,7 @@ pub fn recording() bool {
 }
 
 pub fn endSession() void {
-    if (!enabled or !profiler.running) return;
+    if (!enabled) return;
 
     pushCmd(.end);
 }
@@ -585,8 +588,6 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
         }
 
         pub fn tick() void {
-            if (!profiler.running) return;
-
             profiler.waker.wake() catch |err| log.err("Wake err={}", .{err});
         }
 
@@ -603,8 +604,6 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
         }
 
         pub fn setThreadName(comptime format: []const u8, args: anytype) void {
-            if (!profiler.running) return;
-
             const t = thread() orelse return;
 
             const str = mem.print(&t.name, format, args) catch t.name[0..];

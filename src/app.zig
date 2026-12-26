@@ -27,7 +27,7 @@ const win = @import("window.zig");
 const prof = global.profiler.scoped(.app);
 const log = std.log.scoped(.app);
 
-var app: App = undefined;
+var app: *App = undefined;
 
 const App = struct {
     arena: ArenaAllocator,
@@ -42,17 +42,26 @@ const App = struct {
 };
 
 pub fn init() !void {
-    app = .{
-        .quit = false,
-        .frame_arena = .init(global.gpa),
-        .collection = 0,
-        .frame = 0,
-        .arena = .init(global.gpa),
-        .pool = undefined,
-        .window_states = .empty,
-        .display = undefined,
-        .cmds = .empty,
-    };
+    {
+        var arena: ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        app = try arena.allocator().create(App);
+        app.* = .{
+            .quit = false,
+            .frame_arena = .init(global.gpa),
+            .collection = 0,
+            .frame = 0,
+            .arena = arena,
+            .pool = undefined,
+            .window_states = .empty,
+            .display = undefined,
+            .cmds = .empty,
+        };
+    }
+    errdefer app.arena.deinit();
+    errdefer app.frame_arena.deinit();
+
     app.pool = .init(app.arena.allocator());
 
     const inter = try font.fromBytes(embedded.geist_mono, 0);

@@ -16,7 +16,7 @@ const global = @import("global.zig");
 
 const log = std.log.scoped(.scheduler);
 
-pub var scheduler: Scheduler = undefined;
+pub var scheduler: *Scheduler = undefined;
 
 const Scheduler = struct {
     arena: heap.ArenaAllocator,
@@ -30,19 +30,25 @@ const Scheduler = struct {
 };
 
 pub fn init() !void {
-    scheduler = .{
-        .queued = .init(0),
-        .queue = .{},
-        .workers = .init(null),
-        .closed = .init(false),
-        .arena = .init(global.gpa),
-        .mutex = .init,
-        .group = .init,
-        .cond = .init,
-    };
+    {
+        var arena: heap.ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        scheduler = try arena.allocator().create(Scheduler);
+        scheduler.* = .{
+            .queued = .init(0),
+            .queue = .{},
+            .workers = .init(null),
+            .closed = .init(false),
+            .arena = arena,
+            .mutex = .init,
+            .group = .init,
+            .cond = .init,
+        };
+    }
+    errdefer scheduler.arena.deinit();
 
     const arena = scheduler.arena.allocator();
-    errdefer scheduler.arena.deinit();
 
     const workers = try arena.alloc(Worker, global.cpu_count);
 

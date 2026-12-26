@@ -12,7 +12,7 @@ const global = @import("global.zig");
 
 const DELIMITER: u8 = '.';
 
-var config: Configuration = undefined;
+var config: *Configuration = undefined;
 
 pub const Configuration = struct {
     chunks: ChunkAllocator,
@@ -27,12 +27,18 @@ const Cached = struct {
 };
 
 pub fn init() !void {
-    config = .{
-        .cache = undefined,
-        .generation = 0,
-        .chunks = .init(global.gpa),
-        .root = undefined,
-    };
+    {
+        var chunks: ChunkAllocator = .init(global.gpa);
+        errdefer chunks.deinit();
+
+        config = try chunks.allocator().create(Configuration);
+        config.* = .{
+            .cache = undefined,
+            .generation = 0,
+            .chunks = chunks,
+            .root = undefined,
+        };
+    }
 
     errdefer config.chunks.deinit();
 

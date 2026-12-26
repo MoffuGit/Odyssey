@@ -27,7 +27,7 @@ const serde = @import("serde.zig");
 
 const log = std.log.scoped(.core);
 
-var core: Core = undefined;
+var core: *Core = undefined;
 
 pub const Core = struct {
     pool: PoolAllocator(&.{ Worktree, Session }),
@@ -46,22 +46,29 @@ pub const Core = struct {
 };
 
 pub fn init() !void {
-    core = .{
-        .pool = undefined,
-        .arena = .init(global.gpa),
-        .worktree_cache = undefined,
-        .session_cache = undefined,
-        .frame = 0,
-        .events = undefined,
-        .entities = undefined,
-        .root = undefined,
-        .commands = .empty,
-        .frame_arena = .init(global.gpa),
-    };
+    {
+        var arena: heap.ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        core = try arena.allocator().create(Core);
+        core.* = .{
+            .pool = undefined,
+            .arena = arena,
+            .worktree_cache = undefined,
+            .session_cache = undefined,
+            .frame = 0,
+            .events = undefined,
+            .entities = undefined,
+            .root = undefined,
+            .commands = .empty,
+            .frame_arena = .init(global.gpa),
+        };
+    }
+
+    errdefer core.arena.deinit();
+    errdefer core.frame_arena.deinit();
 
     const arena = core.arena.allocator();
-    errdefer core.arena.deinit();
-
     core.pool = .init(arena);
 
     core.events = try .init(1024, arena);

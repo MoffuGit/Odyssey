@@ -28,7 +28,7 @@ const scheduler = @import("scheduler.zig");
 
 const log = std.log.scoped(.scanner);
 
-pub var scanner: Scanner = undefined;
+pub var scanner: *Scanner = undefined;
 
 const Scanner = struct {
     arena: heap.ArenaAllocator,
@@ -45,16 +45,23 @@ const Scanner = struct {
 };
 
 pub fn init() !void {
-    scanner = .{
-        .mutex = .init,
-        .last_update = .init(Timestamp.now(global.io, .real).toMilliseconds()),
-        .stopped = .init(false),
-        .chunks = .initThreadSafe(global.gpa, global.io),
-        .arena = .init(global.gpa),
-        .worktrees = undefined,
-        .waker = undefined,
-        .waker_c = .noop,
-    };
+    {
+        var arena: heap.ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        scanner = try arena.allocator().create(Scanner);
+        scanner.* = .{
+            .mutex = .init,
+            .last_update = .init(Timestamp.now(global.io, .real).toMilliseconds()),
+            .stopped = .init(false),
+            .chunks = .initThreadSafe(global.gpa, global.io),
+            .arena = arena,
+            .worktrees = undefined,
+            .waker = undefined,
+            .waker_c = .noop,
+        };
+    }
+
     errdefer scanner.arena.deinit();
     errdefer scanner.chunks.deinit();
 

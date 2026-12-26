@@ -19,7 +19,7 @@ const global = @import("global.zig");
 
 const log = std.log.scoped(.font_cache);
 
-pub var cache: Cache = undefined;
+pub var cache: *Cache = undefined;
 
 const Cache = struct {
     arena: ArenaAllocator,
@@ -31,17 +31,24 @@ const Cache = struct {
 };
 
 pub fn init() !void {
-    cache = .{
-        .atlas_gen = 0,
-        .arena = .init(global.gpa),
-        .data = undefined,
-        .fonts = undefined,
-        .atlas = undefined,
-        .collections = undefined,
-    };
+    {
+        var arena: ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        cache = try arena.allocator().create(Cache);
+        cache.* = .{
+            .atlas_gen = 0,
+            .arena = arena,
+            .data = undefined,
+            .fonts = undefined,
+            .atlas = undefined,
+            .collections = undefined,
+        };
+    }
+
+    errdefer cache.arena.deinit();
 
     const arena = cache.arena.allocator();
-    errdefer cache.arena.deinit();
 
     try cache.atlas.init(1024, 1024, global.gpa);
     errdefer cache.atlas.deinit();

@@ -22,7 +22,7 @@ const Message = shared.Message;
 
 const log = std.log.scoped(.control);
 
-var control: Control = undefined;
+var control: *Control = undefined;
 
 const Control = struct {
     arena: heap.ArenaAllocator,
@@ -46,19 +46,26 @@ const EventNode = struct {
 };
 
 pub fn init() !void {
-    control = .{
-        .arena = .init(global.gpa),
-        .future = undefined,
-        .wakeup = .noop,
-        .wakeup_c = .noop,
-        .stop = .noop,
-        .stop_c = .noop,
-        .messages = undefined,
-        .frame_arena = .init(global.gpa),
-        .events = .empty,
-        .entities = undefined,
-        .root = undefined,
-    };
+    {
+        var arena: heap.ArenaAllocator = .init(global.gpa);
+        errdefer arena.deinit();
+
+        control = try arena.allocator().create(Control);
+        control.* = .{
+            .arena = arena,
+            .future = undefined,
+            .wakeup = .noop,
+            .wakeup_c = .noop,
+            .stop = .noop,
+            .stop_c = .noop,
+            .messages = undefined,
+            .frame_arena = .init(global.gpa),
+            .events = .empty,
+            .entities = undefined,
+            .root = undefined,
+        };
+    }
+
     errdefer control.arena.deinit();
     errdefer control.frame_arena.deinit();
 
