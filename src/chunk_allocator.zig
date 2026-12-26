@@ -86,11 +86,14 @@ pub fn initThreadSafe(child: Allocator, io: Io) ChunkAllocator {
 }
 
 pub fn deinit(self: *ChunkAllocator) void {
-    for (&self.buckets) |*bucket| {
+    const child = self.child;
+    var buckets = self.buckets;
+
+    for (&buckets) |*bucket| {
         var iter = bucket.slots.iterator();
         while (iter.next()) |slot| {
             const bytes: [*]u8 = @ptrCast(slot);
-            self.child.rawFree(bytes[0..slot_len], .fromByteUnits(slot_len), @returnAddress());
+            child.rawFree(bytes[0..slot_len], .fromByteUnits(slot_len), @returnAddress());
         }
     }
 }
